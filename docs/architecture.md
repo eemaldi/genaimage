@@ -251,6 +251,15 @@ append-only audit trail. The `confirmation_id` passed in `ToolContext` is the
 stable idempotency key for a confirmed invocation; tools that submit external
 work must reuse it.
 
+Chat has no HTTP handler to start a run monitor, so the listener starts a
+lifecycle-tracked subscriber on the event bus before it accepts requests. It
+calls the idempotent `ensure_run_monitor` for every run in a `run_queued` or
+`run_started` event whose status is `queued`, `running` or `cancelling`, and
+rescans in-flight runs after a lagged or invalidated stream. A run submitted by
+the assistant therefore reaches its outputs, and its live events, without
+anyone calling `run_status`. Shutdown drains the subscriber with the other run
+tasks.
+
 The serve entry point registers the built-in read and generation tools in the
 core registry. `list_workflows` and `inspect_workflow` expose the bounded local
 catalogue; `propose_run` validates a pinned proposal and resolves preset,
@@ -266,7 +275,22 @@ submission pins the workflow and profile revisions and re-validates them, so a
 profile that changed after review is a 409 at decision time and nothing is
 submitted. An unknown character or spec version is refused before anything is
 written. A run that was recorded but failed, was cancelled or has an unknown
-outcome is an error that names the run, never a successful submission.
+outcome is an error that names the run, never a successful submission. A
+replay whose run is still `created` or `submitting` is not success either: the
+result has `in_progress: true`, the exact `status` and a note to check
+`run_status`. A replay returns the run recorded under the confirmation before
+the request is resolved again, so it still answers after the workflow or
+profile changed, and a request that differs from the recorded one is an
+idempotency conflict. If the submission fails after the run was reserved, the
+error names that run and says not to resubmit. When a `submit_run`
+confirmation settles as `outcome_unknown` after a restart, its tool message
+names the run written under the confirmation ID, or tells the model to check
+`list_runs` when none exists. The preview token covers the character `name` and
+`latest_spec_version` in the preview, so a rename or a newer spec version after
+review forces a new preview before the decision is accepted. Image inputs are
+the user's: the tool descriptions forbid the assistant from choosing them, but
+code does not yet enforce it, because chat attachments and their restriction
+are pending #165.
 `cancel_run` requires confirmation too: its preview shows the run, its workflow
 and its status, a finished run is refused, and a success means the cancellation
 was requested (the run is `cancelling` and is cancelled only when its status
@@ -285,9 +309,13 @@ never trimmed; a continuation cursor at or past the last element is rejected,
 so a forged cursor cannot report `complete` with nothing read. `list_annotations`
 pages with `cursor` and `next_cursor` and projects a `spec_review` annotation
 whole (`character_id`, `spec_version`, every checklist item, `dropped`,
-`summary`), labelled a model opinion, not approval. An annotation too large for
-one page is a summary row (`complete: false`, verdict counts, the `dropped`
-count, the summary and a `read_with` pointer) and `get_annotation` reads it whole
+`summary`), labelled a model opinion, not approval. A row says `complete: true`
+only when no value in it was shortened, by the page or by the 32 KiB result
+bound. An annotation whose checklist exceeds 50 items, any string past 2 KiB or
+whose row is too large for one page is a summary row (`complete: false`,
+verdict counts, the `dropped` count, the summary and a `read_with` pointer),
+and a shortened caption or critique is `complete: false` with `read_with`;
+`get_annotation` reads it whole
 in pages of whole checklist items (cursor `ann.{id}.i{offset}`, `complete` only
 on the last page). `list_checkpoints` and `inspect_workflow` report
 `profile_pack_problems` when pack files failed to load, so an empty profile
