@@ -56,7 +56,7 @@ The current scripted scenarios cover:
 - refusal of a stale preview token while the confirmation remains pending;
 - double confirmation creating one run;
 - cancellation during an active stream; and
-- a clear preflight error for a text model without tool support; and
+- a clear preflight error for a text model without tool support;
 - the generation tools (`assistant_generation_tools.rs`): a fake-LLM chat that
   reads a character spec to `complete: true`, inspects `character-portrait`,
   proposes it with the `portrait-2x3` layout, the `sdxl-base` profile (with its
@@ -68,7 +68,19 @@ The current scripted scenarios cover:
   before submission, a repeated confirmation ID gives one run, a recorded
   failure is an error, an interrupted invocation settles as `outcome_unknown`
   and is never replayed, and `cancel_run` on a queued run, a running run, a
-  finished run and an unknown run; and
+  finished run and an unknown run;
+- the compact character tools (`assistant_characters.rs`): a fake-LLM
+  conversation in which the user attaches a sketch and describes a character,
+  the assistant proposes `create_character` with a spec (a compact card, a stale
+  token refused, one tap to confirm) and then, on the next message,
+  `attach_reference` for that sketch (compact again, and refused when it names
+  an upload the user did not attach here); an exact `update_character_spec` diff,
+  a `based_on` conflict carrying the latest version, undo through `decide_output`,
+  one record per confirmation ID, and a pending compact card that goes stale
+  when the character moves on; plus the unattached-upload refusal for
+  `propose_run` and `submit_run` image parameters. The core tests in
+  `assistant/tests.rs` cover the tier after a reload, an interrupted compact
+  invocation settling as `outcome_unknown`, and the persistence of attachments; and
 - the read-only chat-only tools (`assistant_read_tools.rs`): a fake-LLM
   conversation that lists checkpoints with their exactly matching profiles,
   inspects a workflow for its layouts and profiles, and reads a character, plus

@@ -114,6 +114,44 @@ cargo run -p genaimage-server --no-default-features --example openapi
 python3 scripts/generate_portal_types.py
 ```
 
+## Assistant confirmations and attachments
+
+`POST /api/v1/assistant/conversations/{id}/messages` accepts
+`{"content": [...], "attachments": ["sha256:..."]}`. `attachments` is optional:
+at most 8 upload IDs, each an existing upload (from `POST /uploads`) and none
+repeated. Anything else returns 400 and stores nothing. The message persists the
+attachments, and a message in the conversation detail lists them as
+`attachments: [{"upload_id", "media_type", "byte_size"}]` (omitted when empty).
+The assistant is told each ID and media type, never the pixels, and a tool call
+may name an upload only if the user attached it in this conversation. A call
+that names any other upload is answered to the model as a tool error
+(`... was not attached by the user in this conversation; nothing was done ...`)
+before any preview, with no confirmation and no write. The same check refuses
+replacement arguments whose upload was not attached: the preview endpoint
+returns 422 and a decision returns 422, leaving the confirmation pending.
+
+Every confirmation has a `tier`, `"full"` or `"compact"`. The protocol does not
+differ. The `confirmation_required` event carries `tier` beside `preview` and
+`preview_token`; the `awaiting_confirmation` event carries `tier` and the
+`confirmation_id`; and each tool-call audit record that belongs to a
+confirmation carries `confirmation_tier` and `confirmation_status`, which is how
+a reloaded page learns that a pending card is compact. Runs and other tools that
+spend compute or change settings are `full`. `create_character`,
+`update_character_spec`, `decide_output`, `attach_reference` and
+`remove_reference` are `compact`. A decision with a stale or missing
+`preview_token` is refused (422, or 409 when the character moved on) and writes
+nothing; a confirmation is decided once (409 afterwards). The confirmation ID is
+the idempotency key of the character write.
+
+`update_character_spec` previews `diff` against the version it is `based_on`:
+`summary` and `style_notes` as `{before, after}` or `null`, and `elements`,
+`palette` and `views` each as `added`, `removed`, `changed` (elements and
+palette) and `reordered`. A changed element is
+`{"id", "fields": [...], "before": {...}, "after": {...}}`, a changed palette
+entry the same with `name`. `decide_output` previews the `current_decision` it
+would replace or clear and the `resulting_state`. The tool results include
+`replayed`, true when a retried decision found its first write.
+
 ## Spec review
 
 `POST /api/v1/outputs/{id}/spec-review` with `{"character_id": "...", "spec_version": 1}`
