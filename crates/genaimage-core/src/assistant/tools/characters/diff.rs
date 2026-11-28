@@ -3,7 +3,9 @@
 //! The diff is a pure function of two specs, so a preview built from it is
 //! deterministic. Nothing is trimmed or merged: an element is matched by its id,
 //! a palette entry by its name (occurrence by occurrence when a name repeats)
-//! and a view by its name.
+//! and a view by its name. A section whose order changed says so and lists the
+//! resulting order of its keys, because a reorder has no added, removed or
+//! changed entry to show.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +27,9 @@ struct Section {
     removed: Vec<Value>,
     changed: Vec<Value>,
     reordered: bool,
+    /// Every key in the new order, kept only when the order changed, so that a
+    /// reorder, which carries no other entry, is still shown.
+    order_after: Vec<String>,
 }
 
 pub(super) fn spec_diff(before: Option<&CharacterSpec>, after: &CharacterSpec) -> SpecDiff {
@@ -69,18 +74,22 @@ pub(super) fn spec_diff(before: Option<&CharacterSpec>, after: &CharacterSpec) -
         keyed(&after.views, |view| view_name(*view)),
         |_| Vec::new(),
     );
+    let reordered = |section: &Section| if section.reordered { " reordered" } else { "" };
     let counts = format!(
-        "{} summary, {} style notes; elements +{} -{} ~{}; palette +{} -{} ~{}; views +{} -{}",
+        "{} summary, {} style notes; elements +{} -{} ~{}{}; palette +{} -{} ~{}{}; views +{} -{}{}",
         usize::from(summary.is_some()),
         usize::from(style_notes.is_some()),
         elements.added.len(),
         elements.removed.len(),
         elements.changed.len(),
+        reordered(&elements),
         palette.added.len(),
         palette.removed.len(),
         palette.changed.len(),
+        reordered(&palette),
         views.added.len(),
         views.removed.len(),
+        reordered(&views),
     );
     let unchanged = summary.is_none()
         && style_notes.is_none()
@@ -96,11 +105,7 @@ pub(super) fn spec_diff(before: Option<&CharacterSpec>, after: &CharacterSpec) -
         "style_notes": style_notes,
         "elements": elements.into_value(),
         "palette": palette.into_value(),
-        "views": {
-            "added": names(&views.added),
-            "removed": names(&views.removed),
-            "reordered": views.reordered
-        },
+        "views": views.into_view_value(),
     });
     SpecDiff {
         value,
@@ -122,12 +127,30 @@ fn names(values: &[Value]) -> Vec<Value> {
 
 impl Section {
     fn into_value(self) -> Value {
-        json!({
+        let mut value = json!({
             "added": self.added,
             "removed": self.removed,
             "changed": self.changed,
             "reordered": self.reordered
-        })
+        });
+        self.attach_order(&mut value);
+        value
+    }
+
+    fn into_view_value(self) -> Value {
+        let mut value = json!({
+            "added": names(&self.added),
+            "removed": names(&self.removed),
+            "reordered": self.reordered
+        });
+        self.attach_order(&mut value);
+        value
+    }
+
+    fn attach_order(self, value: &mut Value) {
+        if self.reordered {
+            value["order_after"] = json!(self.order_after);
+        }
     }
 }
 
@@ -166,6 +189,7 @@ fn section<T: Serialize>(
         removed: Vec::new(),
         changed: Vec::new(),
         reordered: false,
+        order_after: Vec::new(),
     };
     for (key, item) in &after {
         match before_by_key.get(key) {
@@ -204,5 +228,8 @@ fn section<T: Serialize>(
             .collect::<Vec<_>>()
     };
     section.reordered = common(&before, &after_by_key) != common(&after, &before_by_key);
+    if section.reordered {
+        section.order_after = after.iter().map(|(key, _)| key.0.clone()).collect();
+    }
     section
 }

@@ -386,6 +386,7 @@ async fn the_spec_diff_preview_is_exact() {
         shown,
         json!({
             "headline": "Add version 2 of 'Mara', based on version 1 (1 summary, 1 style notes; elements +1 -1 ~1; palette +1 -0 ~1; views +1 -1)",
+            "undoable": false,
             "character_id": id,
             "character_name": "Mara",
             "based_on": 1,
@@ -1375,4 +1376,604 @@ async fn a_spec_near_the_size_limit_is_previewed_and_written_in_full() {
     .unwrap_err();
     assert!(error.to_string().contains("bytes"), "{error}");
     assert_eq!(count(&api, "character_spec_versions").await, 1);
+}
+
+async fn propose(
+    api: &ApiHarness,
+    llm: &FakeLlmServer,
+    conversation: &str,
+    tool_name: &str,
+    arguments: Value,
+    attachments: &[&str],
+) -> Turn {
+    llm.set_scripts([
+        tool_script("call", tool_name, arguments),
+        text_script("done"),
+    ]);
+    drain(
+        client(api)
+            .send_assistant_message(conversation, &message(tool_name, attachments))
+            .await
+            .unwrap(),
+    )
+    .await
+}
+
+async fn start_conversation(api: &ApiHarness, title: &str) -> String {
+    client(api)
+        .create_assistant_conversation(&CreateAssistantConversationRequest {
+            title: title.into(),
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+async fn confirm(
+    api: &ApiHarness,
+    conversation: &str,
+    required: &genaimage_api::AssistantConfirmationRequiredEvent,
+) -> Result<Turn, Error> {
+    let stream = client(api)
+        .decide_assistant_confirmation(
+            conversation,
+            &required.confirmation_id,
+            &decision(
+                AssistantConfirmationDecisionKind::Confirm,
+                Some(&required.preview_token),
+            ),
+        )
+        .await?;
+    Ok(drain(stream).await)
+}
+
+#[tokio::test]
+async fn an_undo_must_name_the_version_of_the_decision_it_clears() {
+    let (api, llm) = start().await;
+    install_workflow(&api);
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let output = completed_run(&api, 1, Some(json!({"id": id, "spec_version": 1}))).await;
+    api_json(
+        &api,
+        &format!("/api/v1/characters/{id}/decisions"),
+        &json!({"output_id": output, "spec_version": 1, "decision": "approved"}),
+    )
+    .await;
+    let mut next = spec();
+    next["summary"] = json!("A newer keeper");
+    api_json(
+        &api,
+        &format!("/api/v1/characters/{id}/specs"),
+        &json!({"based_on": 1, "spec": next}),
+    )
+    .await;
+    let conversation = start_conversation(&api, "Undo").await;
+
+    let wrong =
+        json!({"character_id": id, "output_id": output, "spec_version": 2, "decision": "cleared"});
+    let turn = propose(
+        &api,
+        &llm,
+        &conversation,
+        "decide_output",
+        wrong.clone(),
+        &[],
+    )
+    .await;
+    assert!(turn.required.is_none(), "no card for a mismatched undo");
+    let error = turn.tool_results[0].error.as_deref().unwrap();
+    assert!(
+        error.contains("approved against spec version 1, not 2"),
+        "{error}"
+    );
+    // The service refuses it too, so a decision that raced the preview cannot
+    // record the undo against another version.
+    let raced = confirmed(&api, "decide_output", "undo-raced", wrong)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(raced, HarnessError::CharacterConflict(_)),
+        "{raced}"
+    );
+    assert_eq!(count(&api, "character_output_decisions").await, 1);
+
+    let exact =
+        json!({"character_id": id, "output_id": output, "spec_version": 1, "decision": "cleared"});
+    let turn = propose(&api, &llm, &conversation, "decide_output", exact, &[]).await;
+    let required = turn.required.expect("the exact undo is a card");
+    assert_eq!(required.preview.as_ref().unwrap()["undoable"], false);
+    confirm(&api, &conversation, &required).await.unwrap();
+    let history = get_json(&api, &format!("/api/v1/characters/{id}/decisions")).await;
+    assert_eq!(history["decisions"][0]["decision"], "cleared");
+    assert_eq!(history["decisions"][0]["spec_version"], 1);
+    assert_eq!(count(&api, "character_output_decisions").await, 2);
+}
+
+#[tokio::test]
+async fn a_stale_compact_card_is_a_conflict_not_an_argument_error() {
+    let (api, llm) = start().await;
+    install_workflow(&api);
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let output = completed_run(&api, 1, Some(json!({"id": id, "spec_version": 1}))).await;
+    let sketch = upload(&api, 21).await;
+    let other = upload(&api, 22).await;
+    let held = api_json(
+        &api,
+        &format!("/api/v1/characters/{id}/references"),
+        &json!({"upload_id": other, "role": "reference"}),
+    )
+    .await;
+    let approve =
+        json!({"character_id": id, "output_id": output, "spec_version": 1, "decision": "approved"});
+    let attach = json!({"character_id": id, "upload_id": sketch, "role": "sketch"});
+    let remove = json!({"character_id": id, "reference_id": held["id"]});
+    // A pending confirmation blocks its conversation, so each card has its own.
+    let (approve_chat, attach_chat, remove_chat) = (
+        start_conversation(&api, "Approve").await,
+        start_conversation(&api, "Attach").await,
+        start_conversation(&api, "Remove").await,
+    );
+    let approving = propose(&api, &llm, &approve_chat, "decide_output", approve, &[])
+        .await
+        .required
+        .unwrap();
+    let attaching = propose(
+        &api,
+        &llm,
+        &attach_chat,
+        "attach_reference",
+        attach,
+        &[&sketch],
+    )
+    .await
+    .required
+    .unwrap();
+    let removing = propose(&api, &llm, &remove_chat, "remove_reference", remove, &[])
+        .await
+        .required
+        .unwrap();
+    assert_eq!(approving.tier, AssistantConfirmationTier::Compact);
+    assert_eq!(
+        (
+            count(&api, "character_output_decisions").await,
+            count(&api, "character_references").await
+        ),
+        (0, 1)
+    );
+
+    // The same changes arrive elsewhere while the cards are open.
+    api_json(
+        &api,
+        &format!("/api/v1/characters/{id}/decisions"),
+        &json!({"output_id": output, "spec_version": 1, "decision": "approved"}),
+    )
+    .await;
+    api_json(
+        &api,
+        &format!("/api/v1/characters/{id}/references"),
+        &json!({"upload_id": sketch, "role": "sketch"}),
+    )
+    .await;
+    let removed = api
+        .request(
+            Method::POST,
+            &format!(
+                "/api/v1/characters/{id}/references/{}/remove",
+                held["id"].as_str().unwrap()
+            ),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(removed.status().is_success());
+
+    for (label, chat, required) in [
+        ("already approved", &approve_chat, &approving),
+        ("already attached", &attach_chat, &attaching),
+        ("already removed", &remove_chat, &removing),
+    ] {
+        let error = confirm(&api, chat, required)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{label}: the card is stale"));
+        match error {
+            Error::Problem(problem) => {
+                assert_eq!(problem.status, 409, "{label}: {problem:?}");
+                assert!(problem.detail.contains(label), "{label}: {problem:?}");
+            }
+            other => panic!("{label}: {other:?}"),
+        }
+    }
+    assert_eq!(count(&api, "character_output_decisions").await, 1);
+    assert_eq!(count(&api, "character_references").await, 2);
+}
+
+#[tokio::test]
+async fn a_reorder_is_shown_alone_and_beside_an_edit() {
+    let (api, llm) = start().await;
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let conversation = start_conversation(&api, "Reorder").await;
+
+    let mut reordered = spec();
+    reordered["elements"].as_array_mut().unwrap().reverse();
+    let turn = propose(
+        &api,
+        &llm,
+        &conversation,
+        "update_character_spec",
+        json!({"character_id": id, "based_on": 1, "spec": reordered}),
+        &[],
+    )
+    .await;
+    let shown = turn
+        .required
+        .expect("a reorder is a proposal")
+        .preview
+        .unwrap();
+    assert!(
+        shown["headline"]
+            .as_str()
+            .unwrap()
+            .contains("elements +0 -0 ~0 reordered; palette +0 -0 ~0; views +0 -0)"),
+        "{shown}"
+    );
+    assert_eq!(shown["diff"]["elements"]["reordered"], true);
+    assert_eq!(
+        shown["diff"]["elements"]["order_after"],
+        json!(["coat", "hat"])
+    );
+    assert_eq!(shown["diff"]["elements"]["changed"], json!([]));
+    assert!(shown["diff"]["palette"].get("order_after").is_none());
+    assert_eq!(shown["undoable"], false);
+
+    let mut both = spec();
+    both["elements"].as_array_mut().unwrap().reverse();
+    both["elements"][1]["description"] = json!("Blue sou'wester");
+    both["palette"].as_array_mut().unwrap().reverse();
+    both["views"] = json!(["side", "front"]);
+    let shown = preview(
+        &api,
+        "update_character_spec",
+        json!({"character_id": id, "based_on": 1, "spec": both}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        shown["headline"].as_str().unwrap().contains(
+            "elements +0 -0 ~1 reordered; palette +0 -0 ~0 reordered; views +0 -0 reordered)"
+        ),
+        "{shown}"
+    );
+    let diff = &shown["diff"];
+    assert_eq!(diff["elements"]["changed"][0]["id"], "hat");
+    assert_eq!(diff["elements"]["order_after"], json!(["coat", "hat"]));
+    assert_eq!(diff["palette"]["order_after"], json!(["Sea", "Oilskin"]));
+    assert_eq!(diff["views"]["order_after"], json!(["side", "front"]));
+    assert_eq!(count(&api, "character_spec_versions").await, 1);
+}
+
+#[tokio::test]
+async fn every_compact_preview_says_whether_it_can_be_undone() {
+    let (api, _llm) = start().await;
+    install_workflow(&api);
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let output = completed_run(&api, 1, Some(json!({"id": id, "spec_version": 1}))).await;
+    let sketch = upload(&api, 30).await;
+    let created = preview(&api, "create_character", json!({"name": "Ida"}))
+        .await
+        .unwrap();
+    let attach = preview(
+        &api,
+        "attach_reference",
+        json!({"character_id": id, "upload_id": sketch, "role": "sketch"}),
+    )
+    .await
+    .unwrap();
+    let approve = preview(
+        &api,
+        "decide_output",
+        json!({"character_id": id, "output_id": output, "spec_version": 1, "decision": "approved"}),
+    )
+    .await
+    .unwrap();
+    let reference = api_json(
+        &api,
+        &format!("/api/v1/characters/{id}/references"),
+        &json!({"upload_id": sketch, "role": "mask"}),
+    )
+    .await;
+    let remove = preview(
+        &api,
+        "remove_reference",
+        json!({"character_id": id, "reference_id": reference["id"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        [&created, &attach, &approve, &remove].map(|shown| shown["undoable"].clone()),
+        [json!(false), json!(true), json!(true), json!(false)]
+    );
+}
+
+#[tokio::test]
+async fn an_upload_id_anywhere_in_the_arguments_must_be_one_the_user_attached() {
+    let (api, llm) = start().await;
+    let mine = upload(&api, 40).await;
+    let theirs = upload(&api, 41).await;
+    let conversation = start_conversation(&api, "Scan").await;
+    let hiding = |upload: &str| {
+        let mut nested = spec();
+        nested["elements"][0]["description"] = json!(upload);
+        json!({"name": "Hider", "spec": nested})
+    };
+
+    // create_character declares no upload, so only the generic scan can refuse it.
+    let turn = propose(
+        &api,
+        &llm,
+        &conversation,
+        "create_character",
+        hiding(&theirs),
+        &[&mine],
+    )
+    .await;
+    assert!(turn.required.is_none());
+    let error = turn.tool_results[0].error.as_deref().unwrap();
+    assert!(
+        error.contains("not attached by the user in this conversation"),
+        "{error}"
+    );
+    assert!(error.contains("nothing was done"), "{error}");
+    assert_eq!(count(&api, "assistant_tool_confirmations").await, 0);
+
+    // A string that is not an upload ID, and an upload the user attached, pass.
+    let elsewhere = start_conversation(&api, "Not an ID").await;
+    let turn = propose(
+        &api,
+        &llm,
+        &elsewhere,
+        "create_character",
+        hiding("sha256:short"),
+        &[],
+    )
+    .await;
+    assert!(turn.required.is_some(), "{:?}", turn.tool_results);
+    let turn = propose(
+        &api,
+        &llm,
+        &conversation,
+        "create_character",
+        hiding(&mine),
+        &[],
+    )
+    .await;
+    let required = turn.required.expect("an attached upload is allowed");
+
+    // Replacement arguments are scanned too.
+    let swapped = client(&api)
+        .preview_assistant_confirmation(
+            &conversation,
+            &required.confirmation_id,
+            &AssistantConfirmationPreviewRequest {
+                arguments: hiding(&theirs),
+            },
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(problem_status(swapped), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(count(&api, "characters").await, 0);
+}
+
+fn mentions_upload(schema: &Value) -> bool {
+    match schema {
+        Value::Object(entries) => entries.iter().any(|(key, value)| {
+            let named = key.contains("upload") || key.contains("image");
+            let open_map = key == "parameters" && value.get("properties").is_none();
+            named || open_map || mentions_upload(value)
+        }),
+        Value::Array(items) => items.iter().any(mentions_upload),
+        _ => false,
+    }
+}
+
+/// Fills the required properties of a schema, putting `upload` wherever a tool
+/// could name one.
+fn sample(schema: &Value, upload: &str) -> Value {
+    if let Some(choices) = schema["enum"].as_array() {
+        return choices[0].clone();
+    }
+    match schema["type"].as_str() {
+        Some("object") => {
+            let mut object = serde_json::Map::new();
+            for (name, property) in schema["properties"].as_object().into_iter().flatten() {
+                let required = schema["required"]
+                    .as_array()
+                    .is_some_and(|names| names.iter().any(|required| required == name));
+                let value = match name.as_str() {
+                    "workflow_id" => json!("contract-workflow"),
+                    "parameters" => json!({"source_image": upload}),
+                    _ if name.contains("upload") => json!(upload),
+                    _ if required || name.contains("image") => sample(property, upload),
+                    _ => continue,
+                };
+                object.insert(name.clone(), value);
+            }
+            Value::Object(object)
+        }
+        Some("array") => json!([sample(&schema["items"], upload)]),
+        Some("integer") => json!(1),
+        Some("number") => json!(1.0),
+        Some("boolean") => json!(false),
+        _ => json!("x"),
+    }
+}
+
+#[tokio::test]
+async fn every_tool_that_can_carry_an_upload_declares_it() {
+    let (api, _llm) = start().await;
+    install_image_workflow(&api).await;
+    let sentinel = format!("sha256:{}", "e".repeat(64));
+    let tools = builtin_assistant_tools(
+        api.core.clone(),
+        LlmRoles::new(&api.core.config().llm, None),
+    );
+    let mut checked = Vec::new();
+    for tool in &tools {
+        if !mentions_upload(&tool.json_schema()) {
+            continue;
+        }
+        let mut arguments = sample(&tool.json_schema(), &sentinel);
+        if let Some(object) = arguments.as_object_mut() {
+            if object.contains_key("workflow_id") {
+                object.insert("workflow_revision".into(), json!("any"));
+            }
+        }
+        let declared = tool.referenced_uploads(&arguments).await.unwrap();
+        assert!(
+            declared.contains(&sentinel),
+            "{} can carry an upload but does not declare it: {arguments}",
+            tool.name()
+        );
+        checked.push(tool.name().to_owned());
+    }
+    checked.sort();
+    assert_eq!(checked, ["attach_reference", "propose_run", "submit_run"]);
+}
+
+#[tokio::test]
+async fn a_corrupt_upload_is_refused_before_anything_is_stored() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let character = create_character(&api, json!({"name": "Mara"})).await;
+    let damaged = upload(&api, 50).await;
+    let intact = upload(&api, 51).await;
+    let conversation = start_conversation(&api, "Corrupt").await;
+    llm.set_scripts([text_script("noted")]);
+    drain(
+        client
+            .send_assistant_message(
+                &conversation,
+                &message("two sketches", &[&damaged, &intact]),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    let digest = damaged.strip_prefix("sha256:").unwrap();
+    let image = api.core.config().uploads.join(digest).join("image");
+    std::fs::write(&image, b"not the image that was uploaded").unwrap();
+
+    // A new message cannot attach it.
+    let error = client
+        .send_assistant_message(&conversation, &message("here", &[&damaged]))
+        .await
+        .err()
+        .expect("a corrupt attachment is refused");
+    assert_eq!(problem_status(error), StatusCode::BAD_REQUEST);
+    let detail = client
+        .assistant_conversation(&conversation, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        detail.messages.len(),
+        2,
+        "the refused message stored nothing"
+    );
+
+    // Nor can an earlier attachment that has since been damaged be attached to a character.
+    let turn = propose(
+        &api,
+        &llm,
+        &conversation,
+        "attach_reference",
+        json!({"character_id": character, "upload_id": damaged, "role": "sketch"}),
+        &[],
+    )
+    .await;
+    assert!(turn.required.is_none(), "no card for an unreadable image");
+    let error = turn.tool_results[0].error.as_deref().unwrap();
+    assert!(
+        error.contains("cannot be read from the upload store"),
+        "{error}"
+    );
+    assert_eq!(count(&api, "character_references").await, 0);
+}
+
+#[tokio::test]
+async fn a_run_image_parameter_that_is_not_a_string_says_so() {
+    let (api, llm) = start().await;
+    let revision = install_image_workflow(&api).await;
+    let conversation = start_conversation(&api, "Kind").await;
+    for (value, kind) in [(json!(5), "a number"), (json!({"id": "x"}), "an object")] {
+        let turn = propose(
+            &api,
+            &llm,
+            &conversation,
+            "propose_run",
+            json!({
+                "workflow_id": "contract-workflow",
+                "workflow_revision": revision,
+                "preset": "fast",
+                "parameters": {"source_image": value}
+            }),
+            &[],
+        )
+        .await;
+        let error = turn.tool_results[0].error.as_deref().unwrap();
+        assert!(
+            error.contains(
+                "parameter 'source_image' is an image upload and must be the upload_id string"
+            ) && error.contains(kind),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_preset_that_binds_an_image_is_shown_in_the_full_card() {
+    let (api, llm) = start().await;
+    let revision = install_image_workflow(&api).await;
+    let preset_image = upload(&api, 60).await;
+    let manifest_path = api.core.config().workflows.join("contract.genaimage.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["presets"]["fast"]["source_image"] = json!(preset_image);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let revision_with_preset = api
+        .core
+        .load_workflow_by_id("contract-workflow")
+        .unwrap()
+        .unwrap()
+        .revision();
+    assert_ne!(revision, revision_with_preset);
+
+    // The preset is workflow configuration, not an assistant choice, so no
+    // attachment is needed and the image is shown with the other values.
+    let conversation = start_conversation(&api, "Preset").await;
+    let turn = propose(
+        &api,
+        &llm,
+        &conversation,
+        "submit_run",
+        json!({
+            "workflow_id": "contract-workflow",
+            "workflow_revision": revision_with_preset,
+            "preset": "fast",
+            "parameters": {}
+        }),
+        &[],
+    )
+    .await;
+    let required = turn
+        .required
+        .unwrap_or_else(|| panic!("a preset image is accepted: {:?}", turn.tool_results));
+    assert_eq!(required.tier, AssistantConfirmationTier::Full);
+    assert_eq!(
+        required.preview.unwrap()["parameters"]["source_image"],
+        preset_image
+    );
 }

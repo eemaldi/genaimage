@@ -88,12 +88,7 @@ impl UploadStore {
     }
 
     pub async fn metadata(&self, id: &str) -> Result<Option<UploadMetadata>, UploadError> {
-        let Some(hash) = id.strip_prefix("sha256:").filter(|hash| {
-            hash.len() == 64
-                && hash
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) else {
+        let Some(hash) = upload_digest(id) else {
             return Ok(None);
         };
         let directory = match DigestDirectory::open(&self.root.join(hash)).await {
@@ -110,6 +105,13 @@ impl UploadStore {
     ) -> Result<fs::File, UploadError> {
         let directory = DigestDirectory::open(&self.root.join(&metadata.sha256)).await?;
         directory.open_image(metadata.byte_size).await
+    }
+
+    /// Checks that the stored image exists and still matches its recorded size
+    /// and SHA-256, without holding it in memory.
+    pub(crate) async fn verify(&self, metadata: &UploadMetadata) -> Result<(), UploadError> {
+        let directory = DigestDirectory::open(&self.root.join(&metadata.sha256)).await?;
+        verify_image(&directory, metadata).await
     }
 
     /// Return the exact bytes that were verified, not a path to reopen later.
@@ -130,6 +132,17 @@ impl UploadStore {
         }
         Ok(bytes)
     }
+}
+
+/// The digest of an upload ID, `sha256:` and 64 lowercase hex digits, or `None`
+/// when the string is not an upload ID.
+pub(crate) fn upload_digest(id: &str) -> Option<&str> {
+    id.strip_prefix("sha256:").filter(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 struct DigestDirectory {

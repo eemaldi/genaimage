@@ -226,17 +226,31 @@ fn run_upload_references(harness: &Harness, arguments: &Value) -> Result<Vec<Str
     else {
         return Ok(Vec::new());
     };
-    Ok(workflow
+    workflow
         .manifest
         .parameters
         .iter()
         .filter(|(_, definition)| definition.kind == ParameterKind::ImageUpload)
-        .filter_map(|(name, _)| parameters.get(name))
-        .map(|value| match value {
-            Value::String(id) => id.clone(),
-            other => other.to_string(),
+        .filter_map(|(name, _)| parameters.get(name).map(|value| (name, value)))
+        .map(|(name, value)| match value {
+            Value::String(id) => Ok(id.clone()),
+            other => Err(HarnessError::InvalidToolArguments(format!(
+                "parameter '{name}' is an image upload and must be the upload_id string of an image the user attached; it is {}. Nothing was done.",
+                json_kind(other)
+            ))),
         })
-        .collect())
+        .collect()
+}
+
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
 }
 
 struct ProposeRunTool(Arc<Harness>);

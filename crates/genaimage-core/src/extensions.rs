@@ -165,7 +165,10 @@ impl ConfirmationTier {
 /// `referenced_uploads` names every upload the arguments use. The runtime
 /// refuses, before any preview or invocation, an upload that the user did not
 /// attach to a message of the same conversation, because the assistant never
-/// chooses image inputs.
+/// chooses image inputs. It also scans every string in the arguments, so a tool
+/// that does not declare an upload is still refused one; declare it for a clear
+/// message, and a tool whose schema can carry an upload must (a conformance test
+/// checks the built-in tools).
 #[async_trait]
 pub trait AssistantTool: Send + Sync {
     fn name(&self) -> &str;

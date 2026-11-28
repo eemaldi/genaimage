@@ -6,6 +6,10 @@
 //! arguments, the confirmation ID as the idempotency key, and an interrupted
 //! invocation settling as `outcome_unknown`. A tool that fails after the user
 //! confirmed has written nothing, and says so.
+//!
+//! Every preview carries `undoable`. Only a decision (`cleared`) and an attached
+//! reference (a soft remove) can be undone. A spec is never undone: a mistaken
+//! version is corrected by proposing a new one.
 
 use std::sync::Arc;
 
@@ -201,6 +205,7 @@ impl AssistantTool for CreateCharacterTool {
         };
         Ok(Some(json!({
             "headline": headline,
+            "undoable": false,
             "name": arguments.name,
             "spec_version": arguments.spec.as_ref().map(|_| 1),
             "spec": arguments.spec,
@@ -311,6 +316,7 @@ impl AssistantTool for UpdateCharacterSpecTool {
                 "Add version {new_version} of '{}'{basis} ({})",
                 character.name, diff.summary
             ),
+            "undoable": false,
             "character_id": character.id,
             "character_name": character.name,
             "based_on": arguments.based_on,
@@ -367,7 +373,7 @@ impl AssistantTool for DecideOutputTool {
     }
 
     fn description(&self) -> &str {
-        "Propose recording the user's decision about one output of a character: approved or rejected against one exact spec version, or cleared to undo the current decision (give the spec version of the decision being undone). Decisions are append-only, so an undo is a new cleared record. Compact confirmation: the preview names the current decision it would replace or clear, and the user confirms with one tap. Only the user decides; a model review is an opinion, never an approval."
+        "Propose recording the user's decision about one output of a character: approved or rejected against one exact spec version, or cleared to undo the current decision (spec_version must be the version of the decision being undone; any other version is refused and the error names the current one). Decisions are append-only, so an undo is a new cleared record. Compact confirmation: the preview names the current decision it would replace or clear, and the user confirms with one tap. Only the user decides; a model review is an opinion, never an approval."
     }
 
     fn json_schema(&self) -> Value {
@@ -429,6 +435,17 @@ impl AssistantTool for DecideOutputTool {
                     arguments.output_id, arguments.character_id
                 )))
             }
+            (Decision::Cleared, Some(current))
+                if current.spec_version != arguments.spec_version =>
+            {
+                return Err(HarnessError::CharacterConflict(format!(
+                    "The current decision on output '{}' is {} against spec version {}, not {}; an undo must name the version of the decision it clears. Nothing would be written.",
+                    arguments.output_id,
+                    current.decision.as_str(),
+                    current.spec_version,
+                    arguments.spec_version
+                )))
+            }
             (Decision::Cleared, Some(current)) => (
                 format!(
                     "Undo the {} decision (spec version {}) on output {} of '{}'",
@@ -471,6 +488,7 @@ impl AssistantTool for DecideOutputTool {
         };
         Ok(Some(json!({
             "headline": headline,
+            "undoable": arguments.decision != Decision::Cleared,
             "character_id": character.id,
             "character_name": character.name,
             "output": {
@@ -497,7 +515,7 @@ impl AssistantTool for DecideOutputTool {
         let key = key(&context, self.name())?;
         let arguments: DecideArguments = parse(&arguments)?;
         let written = service(&self.0)
-            .record_decision_written(
+            .record_exact_decision_written(
                 &arguments.character_id,
                 NewDecision {
                     output_id: arguments.output_id,
@@ -583,6 +601,12 @@ impl AssistantTool for AttachReferenceTool {
             .ok_or_else(|| HarnessError::CharacterUploadNotFound {
                 upload_id: arguments.upload_id.clone(),
             })?;
+        self.0.uploads().verify(&upload).await.map_err(|error| {
+            HarnessError::InvalidCharacterRequest(format!(
+                "Upload '{}' cannot be read from the upload store ({error}); nothing would be attached. Ask the user to attach the image again.",
+                arguments.upload_id
+            ))
+        })?;
         let active = service
             .list_references(
                 &arguments.character_id,
@@ -619,6 +643,7 @@ impl AssistantTool for AttachReferenceTool {
                 "Attach the user's {} image to '{}' as a {}",
                 upload.media_type, character.name, arguments.role.as_str()
             ),
+            "undoable": true,
             "character_id": character.id,
             "character_name": character.name,
             "upload": {
@@ -732,6 +757,7 @@ impl AssistantTool for RemoveReferenceTool {
                         "Remove the {} reference from '{}'",
                         reference.role.as_str(), character.name
                     ),
+                    "undoable": false,
                     "character_id": character.id,
                     "character_name": character.name,
                     "reference": {

@@ -11,7 +11,7 @@ use super::{
 use crate::{
     characters::{
         Character, CharacterLink, CharacterReference, CharacterSpec, CharacterSpecVersion,
-        Decision, OutputDecision, ReferenceRole, Written, DEFAULT_PAGE_LIMIT,
+        Decision, NewDecision, OutputDecision, ReferenceRole, Written, DEFAULT_PAGE_LIMIT,
         MAX_ACTIVE_REFERENCES, MAX_PAGE_LIMIT,
     },
     media::{IndexedOutput, OutputPage},
@@ -804,12 +804,22 @@ impl RunRepository {
     pub(crate) fn record_decision(
         &self,
         character_id: &str,
-        output_id: &str,
-        spec_version: u32,
-        decision: Decision,
-        note: Option<&str>,
+        request: &NewDecision,
+        exact_undo: bool,
         keyed: Option<&Keyed>,
     ) -> Result<Written<OutputDecision>> {
+        let NewDecision {
+            output_id,
+            spec_version,
+            decision,
+            note,
+        } = request;
+        let (output_id, spec_version, decision, note) = (
+            output_id.as_str(),
+            *spec_version,
+            *decision,
+            note.as_deref(),
+        );
         let id = format!("chardec-{}", Uuid::new_v4());
         self.guarded(|connection| {
             if let Some(claimed) = find_claim(connection, keyed)? {
@@ -825,9 +835,17 @@ impl RunRepository {
             }
             match decision {
                 Decision::Cleared => {
-                    if current_decision(connection, character_id, output_id)?.is_none() {
+                    let Some(current) = current_decision(connection, character_id, output_id)?
+                    else {
                         return Err(HarnessError::CharacterConflict(format!(
                             "Output '{output_id}' has no current decision for character '{character_id}' to clear; nothing was written."
+                        )));
+                    };
+                    if exact_undo && current.spec_version != spec_version {
+                        return Err(HarnessError::CharacterConflict(format!(
+                            "The current decision on output '{output_id}' is {} against spec version {}, not {spec_version}; an undo must name the version of the decision it clears. Nothing was written.",
+                            current.decision.as_str(),
+                            current.spec_version
                         )));
                     }
                 }
@@ -1132,21 +1150,12 @@ impl AsyncRunRepository {
     pub(crate) async fn record_decision(
         &self,
         character_id: String,
-        output_id: String,
-        spec_version: u32,
-        decision: Decision,
-        note: Option<String>,
+        request: NewDecision,
+        exact_undo: bool,
         keyed: Option<Keyed>,
     ) -> Result<Written<OutputDecision>> {
         self.call(move |repo| {
-            repo.record_decision(
-                &character_id,
-                &output_id,
-                spec_version,
-                decision,
-                note.as_deref(),
-                keyed.as_ref(),
-            )
+            repo.record_decision(&character_id, &request, exact_undo, keyed.as_ref())
         })
         .await
     }

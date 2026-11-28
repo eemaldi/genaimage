@@ -18,8 +18,9 @@ use uuid::Uuid;
 use super::store::NewAssistantToolSettlement;
 
 use crate::{
-    uploads::UploadStore, AssistantTool, ChatContent, ChatDelta, ChatMessage, ChatRequest,
-    HarnessError, LlmProvider, LlmRoleBinding, Result, ToolCall, ToolContext, ToolDefinition,
+    uploads::{upload_digest, UploadStore},
+    AssistantTool, ChatContent, ChatDelta, ChatMessage, ChatRequest, HarnessError, LlmProvider,
+    LlmRoleBinding, Result, ToolCall, ToolContext, ToolDefinition,
 };
 
 use super::{
@@ -475,6 +476,12 @@ impl ConversationService {
             let metadata = uploads.metadata(id).await?.ok_or_else(|| {
                 HarnessError::InvalidConversationRequest(format!(
                     "Attachment '{}' is not an existing upload. Upload the image with the uploads API and attach the upload_id it returns.",
+                    shown_id(id)
+                ))
+            })?;
+            uploads.verify(&metadata).await.map_err(|error| {
+                HarnessError::InvalidConversationRequest(format!(
+                    "Attachment '{}' cannot be read from the upload store ({error}); nothing was stored. Upload the image again and attach the new upload_id.",
                     shown_id(id)
                 ))
             })?;
@@ -1148,14 +1155,41 @@ fn shown_id(id: &str) -> String {
     shown
 }
 
-/// A tool argument may name only an upload the user attached in this conversation.
+/// Every string in the arguments, at any depth, that is spelled like an upload
+/// ID. A tool's own `referenced_uploads` gives the clearer message, and this
+/// scan fails closed for a tool that forgot to declare an upload.
+fn collect_upload_ids(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => {
+            if upload_digest(text).is_some() {
+                found.push(text.clone());
+            }
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_upload_ids(item, found)),
+        Value::Object(entries) => {
+            for (key, item) in entries {
+                if upload_digest(key).is_some() {
+                    found.push(key.clone());
+                }
+                collect_upload_ids(item, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A tool argument may name only an upload the user attached in this
+/// conversation, whether the tool declares it or not.
 async fn ensure_attached_uploads(
     service: &ConversationService,
     conversation_id: &str,
     tool: &Arc<dyn AssistantTool>,
     arguments: &Value,
 ) -> Result<()> {
-    let referenced = tool.referenced_uploads(arguments).await?;
+    let mut referenced = tool.referenced_uploads(arguments).await?;
+    collect_upload_ids(arguments, &mut referenced);
     if referenced.is_empty() {
         return Ok(());
     }
@@ -1170,13 +1204,16 @@ async fn ensure_attached_uploads(
 }
 
 /// A preview that failed because the state it describes moved on, not because
-/// the arguments are wrong.
+/// the arguments are wrong. A character conflict is raised only by the compact
+/// character tools, for a state their card assumed: an output already decided,
+/// a reference already attached or removed, a decision that changed.
 fn is_state_conflict(error: &HarnessError) -> bool {
     matches!(
         error,
         HarnessError::WorkflowChanged
             | HarnessError::CheckpointProfileChanged
             | HarnessError::CharacterSpecConflict { .. }
+            | HarnessError::CharacterConflict(_)
     )
 }
 
