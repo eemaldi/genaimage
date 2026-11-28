@@ -787,19 +787,55 @@ fn recover_invoking_confirmations(
                  WHERE conversation_id = ?1 AND status = 'invoking'
                  ORDER BY created_at ASC LIMIT 100",
             )?;
-            let rows = statement.query_map([conversation_id], |row| row.get(0))?
+            let rows = statement
+                .query_map([conversation_id], |row| row.get(0))?
                 .collect::<std::result::Result<_, _>>()?;
             rows
         };
         for id in &ids {
             let current = load_confirmation(connection, conversation_id, id)?;
-            settle_confirmation_in_connection(connection, current, NewAssistantToolSettlement {
-                ok: None,
-                result: None,
-                error: Some("Outcome unknown. The process stopped after invocation started; check the external operation before continuing and never blindly retry it.".into()),
-            })?;
+            let error = unknown_outcome_message(connection, &current)?;
+            settle_confirmation_in_connection(
+                connection,
+                current,
+                NewAssistantToolSettlement {
+                    ok: None,
+                    result: None,
+                    error: Some(error),
+                },
+            )?;
         }
         Ok(ids.len())
+    })
+}
+
+const OUTCOME_UNKNOWN: &str = "Outcome unknown. The process stopped after invocation started; check the external operation before continuing and never blindly retry it.";
+
+/// What an interrupted invocation may have written. A `submit_run` keys its run
+/// by the confirmation ID, so the run, if one was reserved, can be named.
+fn unknown_outcome_message(
+    connection: &rusqlite::Connection,
+    current: &AssistantToolConfirmation,
+) -> Result<String> {
+    if current.tool != "submit_run" {
+        return Ok(OUTCOME_UNKNOWN.into());
+    }
+    let run: Option<(String, String)> = connection
+        .query_row(
+            "SELECT runs.id, runs.status FROM run_submission_keys
+             JOIN runs ON runs.id = run_submission_keys.run_id
+             WHERE run_submission_keys.key = ?1",
+            [&current.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(match run {
+        Some((id, status)) => format!(
+            "{OUTCOME_UNKNOWN} Run '{id}' was written under this confirmation (status {status}). Do not submit it again; check run_status for '{id}'."
+        ),
+        None => format!(
+            "{OUTCOME_UNKNOWN} No run was found under this confirmation. Check list_runs before submitting anything again."
+        ),
     })
 }
 

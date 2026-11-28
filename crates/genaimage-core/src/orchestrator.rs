@@ -91,6 +91,15 @@ pub struct KeyedSubmission {
     pub replayed: bool,
 }
 
+fn submission_fingerprint(request: &SubmissionRequest) -> Result<String> {
+    let bytes = match request {
+        // Keep existing fingerprints stable. The tuple cannot serialise as a submit body.
+        SubmissionRequest::New(request) => serde_json::to_vec(request)?,
+        SubmissionRequest::Rerun(id) => serde_json::to_vec(&("rerun", id))?,
+    };
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
 enum SubmissionRequest {
     New(RunRequest),
     Rerun(String),
@@ -938,6 +947,34 @@ impl Harness {
             .await
     }
 
+    /// The submission already recorded under `key` for exactly this request,
+    /// without validating the request again. `None` means nothing was recorded.
+    pub async fn find_keyed_submission(
+        &self,
+        key: String,
+        request: RunRequest,
+    ) -> Result<Option<KeyedSubmission>> {
+        let fingerprint = submission_fingerprint(&SubmissionRequest::New(request))?;
+        let Some(run) = self
+            .repository
+            .as_async()
+            .find_submission(key, fingerprint)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(KeyedSubmission {
+            run: self.recover_submission(run).await?.0,
+            replayed: true,
+        }))
+    }
+
+    /// The run recorded under `key` for whatever request, for reporting what
+    /// an interrupted or failed keyed submission wrote.
+    pub async fn run_for_submission_key(&self, key: String) -> Result<Option<RunRecord>> {
+        self.repository.as_async().run_for_submission_key(key).await
+    }
+
     async fn submit_keyed_request(
         &self,
         key: String,
@@ -945,12 +982,7 @@ impl Harness {
         batch: Option<BatchLink>,
         deadline: &CancellationToken,
     ) -> Result<KeyedSubmission> {
-        let fingerprint = match &request {
-            // Keep existing fingerprints stable. The tuple cannot serialise as a submit body.
-            SubmissionRequest::New(request) => serde_json::to_vec(request)?,
-            SubmissionRequest::Rerun(id) => serde_json::to_vec(&("rerun", id))?,
-        };
-        let fingerprint = hex::encode(Sha256::digest(fingerprint));
+        let fingerprint = submission_fingerprint(&request)?;
         let lock = self
             .events
             .run_lock(&self.database_identity, &key, RunLockKind::SubmitKey);

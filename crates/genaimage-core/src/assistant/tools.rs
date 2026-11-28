@@ -715,4 +715,164 @@ mod tests {
             .iter()
             .any(|note| note.as_str().unwrap().contains("identifier")));
     }
+
+    struct NoBackend;
+
+    fn unused<T>() -> Result<T> {
+        Err(HarnessError::UnsupportedOperation(
+            "the schema tests never call the backend".to_owned(),
+        ))
+    }
+
+    #[async_trait]
+    impl crate::ImageBackend for NoBackend {
+        fn name(&self) -> &str {
+            "none"
+        }
+        fn base_url(&self) -> &str {
+            "fake://none"
+        }
+        async fn health(&self) -> Result<crate::image_backend::BackendHealth> {
+            unused()
+        }
+        async fn object_info(&self) -> Result<Value> {
+            unused()
+        }
+        async fn queue(&self) -> Result<crate::image_backend::QueueSnapshot> {
+            unused()
+        }
+        async fn submit(
+            &self,
+            _: &Value,
+            _: &str,
+            _: &str,
+        ) -> Result<crate::image_backend::PromptResponse> {
+            unused()
+        }
+        async fn history(&self, _: &str) -> Result<crate::image_backend::HistorySnapshot> {
+            unused()
+        }
+        async fn delete_queued(&self, _: &str) -> Result<Value> {
+            unused()
+        }
+        async fn interrupt(&self, _: &str) -> Result<Value> {
+            unused()
+        }
+        async fn upload_image(
+            &self,
+            _: &std::path::Path,
+        ) -> Result<crate::image_backend::UploadResponse> {
+            unused()
+        }
+        async fn download_output(
+            &self,
+            _: &crate::image_backend::OutputReference,
+        ) -> Result<Vec<u8>> {
+            unused()
+        }
+        async fn monitor_events(&self, _: &str) -> Result<crate::image_backend::EventMonitor> {
+            unused()
+        }
+    }
+
+    /// The smallest value a schema accepts: every required property, filled
+    /// by type, so that one optional argument at a time can be added to it.
+    fn minimal_instance(schema: &Value) -> Value {
+        let properties = schema["properties"].as_object().unwrap();
+        let required = schema["required"].as_array().cloned().unwrap_or_default();
+        let fields = required.iter().filter_map(Value::as_str).map(|name| {
+            let property = &properties[name];
+            let value = match property["type"].as_str() {
+                Some("string") => json!("x"),
+                Some("integer" | "number") => json!(property["minimum"].as_u64().unwrap_or(1)),
+                Some("boolean") => json!(true),
+                Some("array") => json!([]),
+                Some("object") if property.get("required").is_some() => minimal_instance(property),
+                Some("object") => json!({}),
+                other => panic!("no sample for {name}: {other:?}"),
+            };
+            (name.to_owned(), value)
+        });
+        Value::Object(fields.collect())
+    }
+
+    fn with_field(instance: &Value, name: &str, value: Value) -> Value {
+        let mut instance = instance.clone();
+        instance[name] = value;
+        instance
+    }
+
+    #[test]
+    fn every_tool_schema_accepts_its_documented_arguments_and_rejects_unknown_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let config =
+            crate::HarnessConfig::load_with(directory.path(), None, directory.path(), |key| {
+                match key {
+                    "HOME" | "XDG_CONFIG_HOME" | "XDG_DATA_HOME" => {
+                        Some(directory.path().display().to_string())
+                    }
+                    _ => None,
+                }
+            })
+            .unwrap();
+        let harness = Arc::new(Harness::new(config, Arc::new(NoBackend)).unwrap());
+        let tools = builtin_assistant_tools(harness, LlmRoles::new(&Default::default(), None));
+        assert!(tools.len() >= 17, "{} tools", tools.len());
+        let mut checked = (0, 0);
+        for tool in tools {
+            let (name, schema) = (tool.name().to_owned(), tool.json_schema());
+            crate::tool_schema::validate_schema(&schema).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let base = minimal_instance(&schema);
+            crate::tool_schema::validate_instance(&schema, &base)
+                .unwrap_or_else(|e| panic!("{name} rejects its minimal arguments: {e}"));
+            assert!(
+                crate::tool_schema::validate_instance(
+                    &schema,
+                    &with_field(&base, "unknown_field", json!(1))
+                )
+                .is_err(),
+                "{name} accepts an unknown field"
+            );
+            let properties = schema["properties"].as_object().unwrap();
+            if properties.contains_key("cursor") {
+                let page = with_field(&base, "cursor", json!("ann.1.i2"));
+                crate::tool_schema::validate_instance(&schema, &page)
+                    .unwrap_or_else(|e| panic!("{name} rejects a cursor: {e}"));
+                assert!(
+                    crate::tool_schema::validate_instance(
+                        &schema,
+                        &with_field(&base, "cursor", json!(""))
+                    )
+                    .is_err(),
+                    "{name} accepts an empty cursor"
+                );
+                checked.0 += 1;
+            }
+            if properties.contains_key("character") {
+                let linked = with_field(&base, "character", json!({"id": "c", "spec_version": 1}));
+                crate::tool_schema::validate_instance(&schema, &linked)
+                    .unwrap_or_else(|e| panic!("{name} rejects a character link: {e}"));
+                for bad in [
+                    json!({"id": "c"}),
+                    json!({"id": "c", "spec_version": 0}),
+                    json!({"id": "c", "spec_version": 1, "extra": true}),
+                ] {
+                    assert!(
+                        crate::tool_schema::validate_instance(
+                            &schema,
+                            &with_field(&base, "character", bad)
+                        )
+                        .is_err(),
+                        "{name} accepts a malformed character link"
+                    );
+                }
+                checked.1 += 1;
+            }
+        }
+        assert!(checked.0 >= 5, "only {} tools take a cursor", checked.0);
+        assert!(
+            checked.1 >= 2,
+            "propose_run and submit_run take a character"
+        );
+    }
 }

@@ -243,7 +243,7 @@ impl AssistantTool for SubmitRunTool {
     }
 
     fn description(&self) -> &str {
-        "Submit one exactly reviewed run after the user confirms it. The confirmation card shows every effective value with its source, the pinned workflow revision, the checkpoint profile and its revision, and the character spec version. The workflow revision, profile revision and character link are re-checked at submission, and the confirmation ID is the idempotency key. A result without a run_id is a failure. Pin workflow_revision from inspect_workflow. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's."
+        "Submit one exactly reviewed run after the user confirms it. The confirmation card shows every effective value with its source, the pinned workflow revision, the checkpoint profile and its revision, and the character spec version. The workflow revision, profile revision and character link are re-checked at submission, and the confirmation ID is the idempotency key. A result without a run_id is a failure; a result with in_progress true is not yet confirmed as queued, so check run_status. Pin workflow_revision from inspect_workflow. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's."
     }
 
     fn json_schema(&self) -> Value {
@@ -266,12 +266,45 @@ impl AssistantTool for SubmitRunTool {
             )
         })?;
         let arguments: RunArguments = serde_json::from_value(arguments)?;
-        resolve_run(&self.0, &arguments).await?;
-        let submission = self
+        // A submission already recorded under this confirmation is returned as
+        // recorded, even if the workflow or profile changed since: the record
+        // is what happened, and re-resolving could hide it behind an error.
+        if let Some(submission) = self
             .0
-            .submit_keyed(confirmation_id, arguments.request())
-            .await?;
-        submission_result(&arguments, submission)
+            .find_keyed_submission(confirmation_id.clone(), arguments.request())
+            .await?
+        {
+            return submission_result(&arguments, submission);
+        }
+        resolve_run(&self.0, &arguments).await?;
+        match self
+            .0
+            .submit_keyed(confirmation_id.clone(), arguments.request())
+            .await
+        {
+            Ok(submission) => submission_result(&arguments, submission),
+            Err(error) => Err(self.name_written_run(&confirmation_id, error).await),
+        }
+    }
+}
+
+impl SubmitRunTool {
+    /// A failure after the run was reserved must say which run was written, so
+    /// that nothing is submitted a second time.
+    async fn name_written_run(&self, confirmation_id: &str, error: HarnessError) -> HarnessError {
+        match self
+            .0
+            .run_for_submission_key(confirmation_id.to_owned())
+            .await
+        {
+            Ok(Some(run)) => HarnessError::RunConflict(format!(
+                "run '{}' was written (status {}) but the submission failed: {error}. Do not resubmit; check run_status for '{}'.",
+                run.id,
+                run.status.as_str(),
+                run.id
+            )),
+            _ => error,
+        }
     }
 }
 
@@ -298,9 +331,11 @@ fn submission_result(arguments: &RunArguments, submission: KeyedSubmission) -> R
                 .unwrap_or_default()
         )));
     }
-    Ok(bounded_tool_result(json!({
+    let in_progress = matches!(run.status, RunStatus::Created | RunStatus::Submitting);
+    let mut result = json!({
         "run_id": run.id,
         "status": run.status.as_str(),
+        "in_progress": in_progress,
         "workflow_id": run.workflow_id,
         "workflow_revision": run.workflow_revision(),
         "checkpoint_profile": arguments.checkpoint_profile.as_ref().map(|id| json!({
@@ -309,7 +344,11 @@ fn submission_result(arguments: &RunArguments, submission: KeyedSubmission) -> R
         })),
         "character": run.character,
         "replayed": replayed
-    })))
+    });
+    if in_progress {
+        result["note"] = json!("The submission under this confirmation is still in progress and is not confirmed as queued. Check run_status for this run_id; do not submit again and do not call it queued or started.");
+    }
+    Ok(bounded_tool_result(result))
 }
 
 struct CancelRunTool(Arc<Harness>);

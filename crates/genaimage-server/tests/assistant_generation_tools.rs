@@ -11,8 +11,8 @@ use genaimage_api::{
     SendAssistantMessageRequest,
 };
 use genaimage_core::{
-    assistant::tools::builtin_assistant_tools, AssistantTool, LlmRoles, RunRecord, RunRequest,
-    RunStatus, ToolContext,
+    assistant::tools::builtin_assistant_tools, AssistantTool, Event, LlmRoles, RunRecord,
+    RunRequest, RunStatus, ToolContext,
 };
 use genaimage_test_support::{FakeLlmEvent, FakeLlmScript, FakeLlmServer, FakeToolCallDelta};
 use reqwest::{Method, StatusCode};
@@ -1089,4 +1089,191 @@ async fn chat_only_character_portrait_reads_the_spec_then_submits_with_layout_pr
     assert_eq!(sampler["steps"], 30);
     assert_eq!(sampler["cfg"].to_string(), "7.0");
     assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
+}
+
+fn state_database(api: &ApiHarness) -> rusqlite::Connection {
+    rusqlite::Connection::open(api.core.config().state_database.clone()).unwrap()
+}
+
+#[tokio::test]
+async fn a_chat_submitted_run_is_monitored_to_completion_without_run_status() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let mut events = api.core.events().subscribe();
+    let paused = pause_tool(&llm, &client, "submit_run", run_arguments(&api)).await;
+    let (ok, result) = decide(&client, &paused).await;
+    assert!(ok, "{result}");
+    let run_id = result["run_id"].as_str().unwrap().to_owned();
+    assert_eq!(result["status"], "queued");
+
+    api.fake.complete.store(true, Ordering::SeqCst);
+    let mut kinds = Vec::new();
+    loop {
+        let envelope =
+            ApiHarness::await_event(&mut events, std::time::Duration::from_secs(10), |_| true)
+                .await;
+        let (belongs, kind) = match &envelope.event {
+            Event::RunQueued { run }
+            | Event::RunStarted { run }
+            | Event::RunProgress { run, .. }
+            | Event::RunCompleted { run } => (run.id == run_id, envelope.event.kind()),
+            Event::RunOutput { run_id: id, .. } => (*id == run_id, envelope.event.kind()),
+            _ => (false, ""),
+        };
+        if belongs {
+            kinds.push(kind);
+            if kind == "run_completed" {
+                break;
+            }
+        }
+    }
+    assert!(kinds.contains(&"run_output"), "{kinds:?}");
+    let run = api.core.get_run(&run_id).unwrap();
+    assert_eq!(run.status, RunStatus::Completed);
+    assert!(!api.core.repository().outputs(&run_id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_replay_returns_the_recorded_run_even_after_the_workflow_changed() {
+    let (api, _llm) = start().await;
+    let arguments = run_arguments(&api);
+    let first = invoke(&api, "submit_run", &arguments, Some("replayed"))
+        .await
+        .unwrap();
+    let manifest = pack_dir(&api).join("wf.genaimage.json");
+    let changed = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("Tall canvas", "Taller canvas");
+    fs::write(&manifest, changed).unwrap();
+    assert_ne!(
+        workflow_revision(&api, "gen-flow"),
+        arguments["workflow_revision"]
+    );
+    let stale = invoke(&api, "submit_run", &arguments, Some("another"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(stale.contains("changed since"), "{stale}");
+
+    let second = invoke(&api, "submit_run", &arguments, Some("replayed"))
+        .await
+        .unwrap();
+    assert_eq!(second["run_id"], first["run_id"]);
+    assert_eq!(second["replayed"], true);
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(api.core.list_runs(10).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_replay_of_a_submission_still_in_flight_is_in_progress_never_success() {
+    let (api, _llm) = start().await;
+    let arguments = run_arguments(&api);
+    let first = invoke(&api, "submit_run", &arguments, Some("in-flight"))
+        .await
+        .unwrap();
+    assert_eq!(first["in_progress"], false);
+    state_database(&api)
+        .execute(
+            "UPDATE runs SET status = 'submitting', uses_submission_lock = 0 WHERE id = ?1",
+            [first["run_id"].as_str().unwrap()],
+        )
+        .unwrap();
+    let second = invoke(&api, "submit_run", &arguments, Some("in-flight"))
+        .await
+        .unwrap();
+    assert_eq!(second["run_id"], first["run_id"]);
+    assert_eq!(second["status"], "submitting");
+    assert_eq!(second["in_progress"], true);
+    assert_eq!(second["replayed"], true);
+    assert!(second["note"].as_str().unwrap().contains("run_status"));
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_failure_after_the_run_was_reserved_names_the_run_and_says_not_to_resubmit() {
+    let (api, _llm) = start().await;
+    state_database(&api)
+        .execute_batch(
+            "CREATE TRIGGER refuse_run_created BEFORE INSERT ON run_events
+             WHEN NEW.event_type = 'run_created'
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let error = invoke(
+        &api,
+        "submit_run",
+        &run_arguments(&api),
+        Some("half-written"),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    let runs = api.core.list_runs(10).unwrap();
+    assert_eq!(runs.len(), 1, "{error}");
+    assert!(error.contains(&runs[0].id), "{error}");
+    assert!(error.contains("Do not resubmit"), "{error}");
+    assert!(error.contains("run_status"), "{error}");
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 0);
+
+    let refused = invoke(
+        &api,
+        "submit_run",
+        &json!({"workflow_id": "nope"}),
+        Some("invalid"),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(!refused.contains("was written"), "{refused}");
+}
+
+#[tokio::test]
+async fn an_unknown_submit_outcome_names_the_run_written_under_its_confirmation() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let arguments = run_arguments(&api);
+    let mut messages = Vec::new();
+    for written in [false, true] {
+        let paused = pause_tool(&llm, &client, "submit_run", arguments.clone()).await;
+        let run_id = if written {
+            let result = invoke(
+                &api,
+                "submit_run",
+                &arguments,
+                Some(&paused.confirmation_id),
+            )
+            .await
+            .unwrap();
+            Some(result["run_id"].as_str().unwrap().to_owned())
+        } else {
+            None
+        };
+        state_database(&api).execute(
+            "UPDATE assistant_tool_confirmations SET status = 'invoking', decision = 'confirm', effective_arguments_json = proposed_arguments_json, decided_at = created_at WHERE id = ?1",
+            [&paused.confirmation_id],
+        ).unwrap();
+        let detail = client
+            .assistant_conversation(
+                &paused.conversation,
+                &genaimage_api::AssistantConversationDetailQuery::default(),
+            )
+            .await
+            .unwrap();
+        let genaimage_api::AssistantChatMessage::Tool { result, .. } =
+            &detail.messages.last().unwrap().content
+        else {
+            panic!("expected the settled tool message");
+        };
+        messages.push((run_id, result["error"].as_str().unwrap().to_owned()));
+    }
+    let (_, none_written) = &messages[0];
+    assert!(
+        none_written.starts_with("Outcome unknown."),
+        "{none_written}"
+    );
+    assert!(none_written.contains("list_runs"), "{none_written}");
+    let (run_id, written) = &messages[1];
+    let run_id = run_id.as_ref().unwrap();
+    assert!(written.contains(run_id.as_str()), "{written}");
+    assert!(written.contains("Do not submit it again"), "{written}");
 }

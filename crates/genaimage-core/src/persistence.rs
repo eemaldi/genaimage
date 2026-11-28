@@ -359,6 +359,22 @@ impl RunRepository {
         self.guarded_read(|connection| find_submission(connection, key, fingerprint))
     }
 
+    /// The run recorded under `key`, whatever request it was recorded for.
+    pub(crate) fn run_for_submission_key(&self, key: &str) -> Result<Option<RunRecord>> {
+        self.guarded_read(|connection| {
+            let run_id: Option<String> = connection
+                .query_row(
+                    "SELECT run_id FROM run_submission_keys WHERE key = ?1",
+                    [key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            run_id
+                .map(|run_id| load_run(connection, &run_id))
+                .transpose()
+        })
+    }
+
     // Only the transaction that creates the mapping may send the prompt.
     pub(crate) fn reserve_submission(
         &self,
@@ -1592,6 +1608,11 @@ impl AsyncRunRepository {
         fingerprint: String,
     ) -> Result<Option<RunRecord>> {
         self.call(move |repo| repo.find_submission(&key, &fingerprint))
+            .await
+    }
+
+    pub(crate) async fn run_for_submission_key(&self, key: String) -> Result<Option<RunRecord>> {
+        self.call(move |repo| repo.run_for_submission_key(&key))
             .await
     }
 
