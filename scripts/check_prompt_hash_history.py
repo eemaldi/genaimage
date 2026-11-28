@@ -55,15 +55,24 @@ def skipped(reason, strict):
     return []
 
 
+def noted(reason):
+    print(f"DEFAULT_HASH_HISTORY guard skipped: {reason}")
+    return []
+
+
 def check(root=ROOT, strict=None):
     strict = bool(os.environ.get("CI")) if strict is None else strict
     ref = base_ref(root)
     if ref is None:
         return skipped("no main or origin/main ref (shallow clone? fetch full history).", strict)
+    if git(root, "cat-file", "-e", f"{ref}:{SOURCE}") is None:
+        return noted(f"{SOURCE} does not exist at {ref[:12]}; nothing to compare.")
     shown = git(root, "show", f"{ref}:{SOURCE}")
-    base = parse_history(shown) if shown is not None else None
+    if shown is None:
+        return skipped(f"git show {ref[:12]}:{SOURCE} failed.", strict)
+    base = parse_history(shown)
     if base is None:
-        return skipped(f"{SOURCE} has no history at {ref[:12]} or git show failed.", strict)
+        return noted(f"no recorded history at {ref[:12]}; nothing to compare.")
     head = parse_history((root / SOURCE).read_text(encoding="utf-8"))
     if head is None:
         return [f"{SOURCE}: DEFAULT_HASH_HISTORY is missing"]

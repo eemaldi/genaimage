@@ -62,5 +62,50 @@ class MissingRefTests(unittest.TestCase):
         self.assertIn("cannot run in CI", errors[0])
 
 
+class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.source = self.root / guard.SOURCE
+        self.source.parent.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "test@example.com")
+        self.git("config", "user.name", "test")
+        self.git("commit", "-q", "--allow-empty", "-m", "empty")
+        self.git("checkout", "-q", "-b", "topic")
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.root, check=True)
+
+    def commit_main(self, text):
+        self.git("checkout", "-q", "main")
+        self.source.write_text(text, encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "base")
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "main")
+
+    def write_head(self):
+        self.source.write_text(f'pub const DEFAULT_HASH_HISTORY: &[(&str, &[&str])] = &[\n    (A, &["{"a" * 64}"]),\n];\n', encoding="utf-8")
+
+    def test_a_base_without_the_file_is_skipped_in_ci(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.write_head()
+        self.assertEqual(guard.check(self.root, strict=True), [])
+
+    def test_a_base_without_a_list_is_skipped_in_ci(self):
+        self.commit_main("pub const OTHER: u8 = 1;\n")
+        self.write_head()
+        self.assertEqual(guard.check(self.root, strict=True), [])
+
+    def test_a_base_with_a_list_is_still_compared(self):
+        self.commit_main(f'pub const DEFAULT_HASH_HISTORY: &[(&str, &[&str])] = &[\n    (A, &["{"b" * 64}"]),\n];\n')
+        self.write_head()
+        errors = guard.check(self.root, strict=True)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("dropped earlier hash", errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()
