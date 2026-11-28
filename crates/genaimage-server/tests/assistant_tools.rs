@@ -539,7 +539,7 @@ async fn simulated_crash_marks_outcome_unknown_and_never_reinvokes() {
         &last.content,
         genaimage_api::AssistantChatMessage::Tool { call_id, result }
             if call_id == "submit"
-                && result == &json!({"ok": false, "error": "Outcome unknown. The process stopped after invocation started; check the external operation before continuing and never blindly retry it."})
+                && result == &json!({"ok": false, "error": "Outcome unknown. The process stopped after invocation started; check the external operation before continuing and never blindly retry it. No run was found under this confirmation. Check list_runs before submitting anything again."})
     ));
     assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 0);
     let error = client
