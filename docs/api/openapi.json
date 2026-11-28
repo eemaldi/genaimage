@@ -50,7 +50,8 @@
             "$ref": "#/components/schemas/AssistantMessageStatus"
           },
           "tier": {
-            "$ref": "#/components/schemas/AssistantConfirmationTier"
+            "$ref": "#/components/schemas/AssistantConfirmationTier",
+            "description": "Always sent. A client that finds it absent renders the full tier."
           },
           "user_message_id": {
             "type": "string"
@@ -58,7 +59,6 @@
         },
         "required": [
           "confirmation_id",
-          "tier",
           "conversation_id",
           "user_message_id",
           "message_id",
@@ -255,7 +255,8 @@
             "$ref": "#/components/schemas/AssistantToolConfirmationStatus"
           },
           "tier": {
-            "$ref": "#/components/schemas/AssistantConfirmationTier"
+            "$ref": "#/components/schemas/AssistantConfirmationTier",
+            "description": "Always sent. A client that finds it absent renders the full tier."
           },
           "tool": {
             "type": "string"
@@ -272,8 +273,7 @@
           "tool",
           "arguments",
           "json_schema",
-          "preview_token",
-          "tier"
+          "preview_token"
         ],
         "type": "object"
       },

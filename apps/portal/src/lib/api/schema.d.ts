@@ -1201,7 +1201,8 @@ export interface components {
             message_id: string;
             model: string;
             status: components["schemas"]["AssistantMessageStatus"];
-            tier: components["schemas"]["AssistantConfirmationTier"];
+            /** @description Always sent. A client that finds it absent renders the full tier. */
+            tier?: components["schemas"]["AssistantConfirmationTier"];
             user_message_id: string;
         };
         AssistantChatContent: {
@@ -1251,7 +1252,8 @@ export interface components {
             preview?: unknown;
             preview_token: string;
             status: components["schemas"]["AssistantToolConfirmationStatus"];
-            tier: components["schemas"]["AssistantConfirmationTier"];
+            /** @description Always sent. A client that finds it absent renders the full tier. */
+            tier?: components["schemas"]["AssistantConfirmationTier"];
             tool: string;
             tool_call_id: string;
         };

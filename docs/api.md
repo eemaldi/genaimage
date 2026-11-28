@@ -131,7 +131,9 @@ replacement arguments whose upload was not attached: the preview endpoint
 returns 422 and a decision returns 422, leaving the confirmation pending.
 
 Every confirmation has a `tier`, `"full"` or `"compact"`. The protocol does not
-differ. The `confirmation_required` event carries `tier` beside `preview` and
+differ. The server always sends the tier; the contract marks it optional in the two
+events so that an existing client that never read it keeps compiling, and a
+client that finds it absent renders `full`. The `confirmation_required` event carries `tier` beside `preview` and
 `preview_token`; the `awaiting_confirmation` event carries `tier` and the
 `confirmation_id`; and each tool-call audit record that belongs to a
 confirmation carries `confirmation_tier` and `confirmation_status`, which is how

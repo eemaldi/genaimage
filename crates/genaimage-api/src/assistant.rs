@@ -390,12 +390,18 @@ pub struct AssistantConfirmationRequiredEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<serde_json::Value>,
     pub preview_token: String,
+    /// Always sent. A client that finds it absent renders the full tier.
+    #[serde(default)]
+    #[schema(required = false)]
     pub tier: AssistantConfirmationTier,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct AssistantAwaitingConfirmationEvent {
     pub confirmation_id: String,
+    /// Always sent. A client that finds it absent renders the full tier.
+    #[serde(default)]
+    #[schema(required = false)]
     pub tier: AssistantConfirmationTier,
     pub conversation_id: String,
     pub user_message_id: String,
