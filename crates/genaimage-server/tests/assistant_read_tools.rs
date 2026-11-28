@@ -1263,6 +1263,72 @@ async fn an_oversized_spec_review_is_a_summary_row_and_reads_whole_through_get_a
     assert_eq!(header["summary"], "One deviation");
 }
 
+async fn assert_summary_reads_whole(items: usize, note_bytes: usize) {
+    let (api, _llm) = start().await;
+    install_workflow(&api);
+    let (run, output) = completed_run(&api, 1, None).await;
+    insert_annotation(
+        &api,
+        &run,
+        &output,
+        "spec_review",
+        1,
+        Some(&spec_review(items, note_bytes)),
+    );
+    let listed = invoke(&api, "list_annotations", json!({"output_id": output}))
+        .await
+        .unwrap();
+    assert!(listed.get("truncation_notes").is_none(), "{listed}");
+    let row = &listed["annotations"][0];
+    assert_eq!(row["complete"], false, "{listed}");
+    assert_eq!(row["read_with"]["tool"], "get_annotation");
+    assert_eq!(row["spec_review"]["checklist_total"], items);
+    assert!(row["spec_review"].get("checklist").is_none());
+    let pages = annotation_pages(&api, &row["id"]).await;
+    let notes: Vec<usize> = pages
+        .iter()
+        .flat_map(|page| page["checklist"].as_array().unwrap().iter())
+        .map(|item| item["note"].as_str().unwrap().len())
+        .collect();
+    assert_eq!(notes, vec![note_bytes; items]);
+    assert_eq!(pages.last().unwrap()["complete"], true);
+}
+
+#[tokio::test]
+async fn a_checklist_past_the_array_cap_is_a_summary_row_not_a_complete_one() {
+    assert_summary_reads_whole(60, 20).await;
+}
+
+#[tokio::test]
+async fn notes_past_the_string_cap_are_a_summary_row_not_a_complete_one() {
+    assert_summary_reads_whole(3, 5000).await;
+}
+
+#[tokio::test]
+async fn a_shortened_caption_is_incomplete_and_points_to_get_annotation() {
+    let (api, _llm) = start().await;
+    install_workflow(&api);
+    let (run, output) = completed_run(&api, 1, None).await;
+    let db = rusqlite::Connection::open(&api.core.config().state_database).unwrap();
+    db.execute(
+        "INSERT INTO output_annotations (output_id, run_id, kind, model, created_at, caption, critique, tags_json, prompt, raw_response)
+         VALUES (?1, ?2, 'vision_review', 'm', '2031-01-01T00:00:01+00:00', ?3, 'critique', '[]', 'p', 'r')",
+        rusqlite::params![output, run, "c".repeat(5000)],
+    )
+    .unwrap();
+    let listed = invoke(&api, "list_annotations", json!({"output_id": output}))
+        .await
+        .unwrap();
+    let row = &listed["annotations"][0];
+    assert_eq!(row["complete"], false, "{listed}");
+    assert_eq!(row["read_with"]["tool"], "get_annotation");
+    let whole = invoke(&api, "get_annotation", json!({"annotation_id": row["id"]}))
+        .await
+        .unwrap();
+    assert_eq!(whole["caption"].as_str().unwrap().len(), 5000);
+    assert_eq!(whole["complete"], true);
+}
+
 #[tokio::test]
 async fn get_annotation_rejects_forged_cursors_and_unknown_ids() {
     let (api, _llm) = start().await;

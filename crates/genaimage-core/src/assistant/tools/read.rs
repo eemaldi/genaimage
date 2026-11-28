@@ -10,7 +10,10 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{bounded_tool_result, output_metadata, MAX_TOOL_RESULT_BYTES, MAX_TOOL_STRING_BYTES};
+use super::{
+    bounded_tool_result, output_metadata, MAX_TOOL_ARRAY_ITEMS, MAX_TOOL_RESULT_BYTES,
+    MAX_TOOL_STRING_BYTES,
+};
 use crate::{
     characters::{CharacterListQuery, Decision},
     characters::{CharacterRunQuery, CurrentStateQuery, ReferenceListQuery},
@@ -870,7 +873,7 @@ impl AssistantTool for ListAnnotationsTool {
     }
 
     fn description(&self) -> &str {
-        "List recorded annotations for an output, newest first (default 10, at most 50 per page; follow next_cursor for the rest). Each carries a label; they are model opinions, not facts or user approval. Long caption and critique text is shortened with a marker; prompts and raw model responses are omitted. A row with complete false is a summary of an annotation too large for one page (for a spec review: the verdict counts, the dropped count and the summary, without the checklist); read it whole with get_annotation."
+        "List recorded annotations for an output, newest first (default 10, at most 50 per page; follow next_cursor for the rest). Each carries a label; they are model opinions, not facts or user approval. Long caption and critique text is shortened with a marker; prompts and raw model responses are omitted. A row is complete only when complete is true. A row with complete false has read_with and is either shortened or a summary of an annotation too large for one page (for a spec review: the verdict counts, the dropped count and the summary, without the checklist); read it whole with get_annotation."
     }
 
     fn json_schema(&self) -> Value {
@@ -1050,8 +1053,30 @@ fn spec_review_projection(review: &crate::SpecReview) -> Value {
     })
 }
 
-/// One list row: the annotation whole when it fits a page, otherwise a
-/// summary row that says it is incomplete and where to read the rest.
+/// True when `bounded_tool_result` would pass `value` through unchanged: no
+/// array past the item cap and no string past the string cap.
+fn survives_bounding(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.len() <= MAX_TOOL_STRING_BYTES,
+        Value::Array(items) => {
+            items.len() <= MAX_TOOL_ARRAY_ITEMS && items.iter().all(survives_bounding)
+        }
+        Value::Object(fields) => fields.values().all(survives_bounding),
+        _ => true,
+    }
+}
+
+const READ_WITH_NOTE: &str = "This row is not the complete annotation. Call get_annotation with this annotation_id and follow next_cursor until complete is true before describing it.";
+
+fn annotation_read_with(annotation: &crate::OutputAnnotation) -> Value {
+    json!({"tool": "get_annotation", "annotation_id": annotation.id})
+}
+
+/// One list row. It says `complete: true` only when every value in it is the
+/// stored value: whole, and not shortened here or by the tool-result bound.
+/// A caption or critique shortened for the page is `complete: false` with
+/// `read_with`; an annotation too large for one page, or whose checklist or
+/// strings the result bound would cut, becomes a summary row.
 fn annotation_row(annotation: &crate::OutputAnnotation) -> Value {
     let shortened = annotation.caption.len() > ANNOTATION_TEXT_CAP_BYTES
         || annotation.adherence_critique.len() > ANNOTATION_TEXT_CAP_BYTES;
@@ -1066,10 +1091,14 @@ fn annotation_row(annotation: &crate::OutputAnnotation) -> Value {
         "tags": annotation.tags,
         "complete": !shortened
     });
+    if shortened {
+        row["read_with"] = annotation_read_with(annotation);
+        row["note"] = json!(READ_WITH_NOTE);
+    }
     if let Some(review) = &annotation.spec_review {
         row["spec_review"] = spec_review_projection(review);
     }
-    if json_size(&row) <= PAGE_BUDGET_BYTES {
+    if json_size(&row) <= PAGE_BUDGET_BYTES && survives_bounding(&row) {
         return row;
     }
     let mut summary = json!({
@@ -1079,7 +1108,7 @@ fn annotation_row(annotation: &crate::OutputAnnotation) -> Value {
         "model": annotation.model,
         "created_at": annotation.created_at,
         "complete": false,
-        "read_with": {"tool": "get_annotation", "annotation_id": annotation.id},
+        "read_with": annotation_read_with(annotation),
         "note": "Too large for one page, so this row is a summary and not the complete annotation. Call get_annotation with this annotation_id and follow next_cursor until complete is true before describing it."
     });
     if let Some(review) = &annotation.spec_review {
@@ -1092,6 +1121,12 @@ fn annotation_row(annotation: &crate::OutputAnnotation) -> Value {
             "summary": cap_text(&review.summary, ANNOTATION_TEXT_CAP_BYTES),
             "label": review.label
         });
+    } else {
+        summary["caption"] = json!(cap_text(&annotation.caption, ANNOTATION_TEXT_CAP_BYTES));
+        summary["adherence_critique"] = json!(cap_text(
+            &annotation.adherence_critique,
+            ANNOTATION_TEXT_CAP_BYTES
+        ));
     }
     summary
 }
