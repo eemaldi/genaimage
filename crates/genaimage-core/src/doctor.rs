@@ -18,6 +18,7 @@ use tokio::time::timeout;
 use url::Url;
 
 use crate::{
+    assistant::{inspect_shipped_templates, PromptStatus, PromptTemplateState},
     config::ResolvedConfig,
     image_backend::{parse_release, MIN_TARGETED_INTERRUPT},
     AssistantUnavailable, Harness, LlmRoleBinding, LlmRoles, LoadedWorkflow,
@@ -37,9 +38,10 @@ pub const GPU: &str = "gpu";
 pub const DISK: &str = "disk";
 pub const PORTS: &str = "ports";
 pub const EVENT_SINKS: &str = "event_sinks";
+pub const ASSISTANT_PROMPTS: &str = "assistant_prompts";
 
 /// Every check id, in report order. A report always contains each id once.
-pub const CHECK_IDS: [&str; 14] = [
+pub const CHECK_IDS: [&str; 15] = [
     SERVER,
     CONFIG,
     COMFYUI_REACHABLE,
@@ -54,6 +56,7 @@ pub const CHECK_IDS: [&str; 14] = [
     DISK,
     PORTS,
     EVENT_SINKS,
+    ASSISTANT_PROMPTS,
 ];
 
 const MAX_ITEMS: usize = 20;
@@ -184,6 +187,7 @@ pub async fn run(
         object_info_value,
     } = comfy;
     let [llm_reachable, llm_text, llm_vision] = llm;
+    let prompts = prompts_check(inspect_prompts(config.data_dir()).await);
     let nodes = nodes_check(&config.workflows, workflows, node_classes.as_ref());
     let packs = packs_check(packs, object_info_value.as_ref());
     let ports = ports_check(config, llm_roles.config().base_url.as_str(), protocol_note);
@@ -209,6 +213,7 @@ pub async fn run(
             disk,
             ports,
             sinks_check(config, &harness.events().sink_statuses().snapshots()),
+            prompts,
         ],
     }
 }
@@ -968,6 +973,70 @@ fn role_check(
     }
 }
 
+async fn inspect_prompts(data_dir: &Path) -> Result<Vec<PromptTemplateState>, String> {
+    let data_dir = data_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || inspect_shipped_templates(&data_dir))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+/// Reports each editable assistant prompt template through the loader's own
+/// inspection. A user-edited template is a warning with both hashes, because
+/// the loader never touches it and new instructions may exist.
+fn prompts_check(inspected: Result<Vec<PromptTemplateState>, String>) -> DoctorCheck {
+    const FIX: &str = "To adopt the new default instructions, copy your edits aside, delete the file and let GenAImage rewrite it, then re-apply your edits (see troubleshooting: assistant prompt templates).";
+    let states = match inspected {
+        Ok(states) => states,
+        Err(error) => {
+            return DoctorCheck::error(
+                ASSISTANT_PROMPTS,
+                format!("The assistant prompt templates cannot be inspected: {}.", clean(&error, None)),
+                "Make `assistant/prompts` in the data directory a regular directory of regular files inside the data directory.",
+            )
+        }
+    };
+    let edited: Vec<String> = states
+        .iter()
+        .filter(|state| state.status == PromptStatus::Edited)
+        .map(|state| {
+            format!(
+                "{}: stored sha256 {} differs from current default sha256 {}",
+                state.path.display(),
+                state.stored_sha256.as_deref().unwrap_or("unknown"),
+                state.current_sha256
+            )
+        })
+        .collect();
+    if !edited.is_empty() {
+        return DoctorCheck::warning(
+            ASSISTANT_PROMPTS,
+            format!(
+                "{} of {} assistant prompt templates are user-edited and differ from the current default, so newer default instructions do not apply to them.",
+                edited.len(),
+                states.len()
+            ),
+            FIX,
+        )
+        .with_items(edited);
+    }
+    let pending = states
+        .iter()
+        .filter(|state| state.status == PromptStatus::UpgradePending)
+        .count();
+    let note = if pending == 0 {
+        String::new()
+    } else {
+        format!(" {pending} older default(s) are replaced on next use, keeping a .previous copy.")
+    };
+    DoctorCheck::ok(
+        ASSISTANT_PROMPTS,
+        format!(
+            "Every assistant prompt template is the current default or has none stored yet.{note}"
+        ),
+    )
+}
+
 fn sinks_check(
     config: &ResolvedConfig,
     snapshots: &[crate::sinks::SinkStatusSnapshot],
@@ -1250,6 +1319,55 @@ mod tests {
         )
         .unwrap();
         (directory, config)
+    }
+
+    fn sha2_hex(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(bytes))
+    }
+
+    #[test]
+    fn edited_prompt_templates_warn_with_the_path_and_both_hashes() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("assistant/prompts");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("system.md"), "my own prompt\n").unwrap();
+        let inspected = crate::assistant::inspect_shipped_templates(root.path()).unwrap();
+        let check = prompts_check(Ok(inspected));
+        assert_eq!(check.id, ASSISTANT_PROMPTS);
+        assert_eq!(check.status, DoctorStatus::Warning);
+        assert!(check.fix.is_some());
+        let stored = sha2_hex(b"my own prompt\n");
+        let current = sha2_hex(crate::assistant::DEFAULT_SYSTEM_PROMPT.as_bytes());
+        let path = root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("assistant/prompts/system.md");
+        assert_eq!(
+            check.items,
+            [format!(
+                "{}: stored sha256 {stored} differs from current default sha256 {current}",
+                path.display()
+            )]
+        );
+    }
+
+    #[test]
+    fn current_missing_and_pending_prompt_templates_are_ok() {
+        let root = tempfile::tempdir().unwrap();
+        let check = prompts_check(
+            crate::assistant::inspect_shipped_templates(root.path()).map_err(|e| e.to_string()),
+        );
+        assert_eq!(check.status, DoctorStatus::Ok);
+        assert!(check.fix.is_none() && check.items.is_empty());
+    }
+
+    #[test]
+    fn an_uninspectable_prompt_directory_is_an_error() {
+        let check = prompts_check(Err("not a regular directory".into()));
+        assert_eq!(check.status, DoctorStatus::Error);
+        assert!(check.summary.contains("not a regular directory"));
     }
 
     #[test]

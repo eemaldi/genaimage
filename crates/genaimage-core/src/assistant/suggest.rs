@@ -16,7 +16,7 @@ use crate::{
 use super::{PromptTemplate, PromptTemplates};
 
 pub const SUGGEST_PROMPT_TEMPLATE: &str = "suggest";
-pub const DEFAULT_SUGGEST_PROMPT: &str = r#"You are the GenAImage workflow suggestion assistant. Use only the workflow catalogue provided by the user request. Propose, but never submit, generation runs. Do not invent or correct workflow IDs, preset names, parameter names, or values. Do not treat a technical proposal as creative approval.
+pub(super) const DEFAULT_SUGGEST_PROMPT: &str = r#"You are the GenAImage workflow suggestion assistant. Use only the workflow catalogue provided by the user request. Propose, but never submit, generation runs. Do not invent or correct workflow IDs, preset names, parameter names, or values. Do not treat a technical proposal as creative approval.
 
 Return exactly one JSON object with this shape and no Markdown fence or extra text:
 {"suggestions":[{"rank":1,"workflow_id":"id","preset":"preset-name-or-null","parameters":{"name":"exact-json-value"},"rationale":"short reason","parameter_notes":{}}]}

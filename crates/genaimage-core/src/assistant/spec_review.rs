@@ -29,7 +29,7 @@ pub const SPEC_REVIEW_UNKNOWN_IDS_LISTED: usize = 20;
 const ELEMENTS_PER_REVIEWED_ELEMENT: usize = 4;
 const ELEMENTS_SLACK: usize = 16;
 
-const DEFAULT_SPEC_REVIEW_PROMPT: &str = r#"Review the supplied generated image against the character specification below.
+pub(super) const DEFAULT_SPEC_REVIEW_PROMPT: &str = r#"Review the supplied generated image against the character specification below.
 
 Assess every element in the specification, using its "id" exactly as given. Return only one strict JSON object with exactly these fields:
 - "elements": an array with one entry per assessed element, each {"id": "<element id>", "verdict": "met" | "deviation" | "unclear", "note": "<short factual note>"}

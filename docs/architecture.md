@@ -885,9 +885,38 @@ prompt is `assistant/prompts/spec_review.md`.
 PNG, JPEG and WebP inputs are accepted up to 20 MiB and are never silently
 downscaled or re-encoded. The editable prompt is written once, and only when
 missing, to `assistant/prompts/vision_review.md` beneath the configured
-workspace data directory. Existing operator edits are never overwritten. A
+workspace data directory. Operator edits are never overwritten (see
+[assistant prompt upgrades](#assistant-prompt-upgrades)). A
 missing, unavailable or non-vision role produces reasoned 503 problem details
 before a chat request is sent.
+
+### Assistant prompt upgrades
+
+Every editable template (`system`, `suggest`, `vision_review`, `spec_review`,
+`prompt_expand`, `prompt_refine`, `prompt_negative` and `prompt_variations`)
+shares one loader in `assistant/prompts.rs`. A missing file is written from the
+built-in default. Otherwise the SHA-256 of the stored text decides:
+
+- Equal to the current default: nothing is written.
+- Equal to a default shipped earlier (`DEFAULT_HASH_HISTORY`, oldest first, the
+  last entry being the current default): the stored file is replaced with the
+  current default. The old text is first saved as `<name>.md.previous`, then
+  the new text is written to a temporary file in the same directory, synced and
+  renamed over the template, so readers never see a partial file. An existing
+  `.previous` that holds a shipped default is replaced; anything else is moved
+  to `<name>.md.previous.<first 12 hex of its SHA-256>` and never overwritten.
+  If saving `.previous` fails, the template is left unchanged and the load
+  fails naming the cause; if the final rename fails, the error says the copy
+  was written and the template still holds the old default.
+- Anything else is a user edit and is never touched.
+
+The doctor check `assistant_prompts` calls the loader's own read-only
+inspection (`inspect_shipped_templates`), so it cannot disagree with loading:
+`ok` when every template is the current default, missing or awaiting upgrade,
+and `warning` listing the path, stored hash and current hash of each edited
+template. The check never writes. A test fails when a default text changes
+without its new hash being appended to `DEFAULT_HASH_HISTORY`; the failure
+message prints the hash to append, and the old entries must stay.
 
 The core defines async, object-safe `ImageBackend`, `LlmProvider`,
 `AssistantTool` and `EventSink` contracts. The CLI serve module builds an `ExtensionRegistry`

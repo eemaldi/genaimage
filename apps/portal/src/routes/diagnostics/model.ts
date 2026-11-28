@@ -19,6 +19,7 @@ export const DOCTOR_CHECK_IDS = [
   'disk',
   'ports',
   'event_sinks',
+  'assistant_prompts',
 ] as const;
 
 export type ReportValidation = {
@@ -69,6 +70,7 @@ const labels: Record<string, string> = {
   disk: 'Disk space',
   ports: 'Ports',
   event_sinks: 'Event sinks',
+  assistant_prompts: 'Assistant prompts',
 };
 
 export function checkLabel(id: string): string {
