@@ -7,7 +7,10 @@ pub mod suggest;
 pub mod tools;
 mod vision;
 
-pub use prompts::{PromptTemplate, PromptTemplates, DEFAULT_SYSTEM_PROMPT, SYSTEM_PROMPT_TEMPLATE};
+pub use prompts::{
+    inspect_shipped_templates, PromptStatus, PromptTemplate, PromptTemplateState, PromptTemplates,
+    DEFAULT_SYSTEM_PROMPT, SYSTEM_PROMPT_TEMPLATE,
+};
 pub use service::{
     AssistantConfirmationDecision, AssistantConfirmationPreview, AssistantStream,
     ConversationService,

@@ -1726,7 +1726,7 @@
             ]
           },
           "id": {
-            "description": "Stable identifier, one of `server`, `config`, `comfyui.reachable`,\n`comfyui.version`, `comfyui.object_info`, `workflows.nodes`,\n`packs.requirements`, `llm.reachable`, `llm.text`, `llm.vision`, `gpu`, `disk`, `ports` and `event_sinks`.",
+            "description": "Stable identifier, one of `server`, `config`, `comfyui.reachable`,\n`comfyui.version`, `comfyui.object_info`, `workflows.nodes`,\n`packs.requirements`, `llm.reachable`, `llm.text`, `llm.vision`, `gpu`, `disk`, `ports`, `event_sinks` and `assistant_prompts`.",
             "type": "string"
           },
           "items": {

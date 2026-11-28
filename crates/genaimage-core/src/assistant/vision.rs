@@ -21,7 +21,7 @@ use crate::{
 const MAX_VISION_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_MODEL_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const VISION_REVIEW_PROMPT_TEMPLATE: &str = "vision_review";
-const DEFAULT_REVIEW_PROMPT: &str = r#"Review the supplied generated image against the recorded generation prompt and parameters below.
+pub(super) const DEFAULT_REVIEW_PROMPT: &str = r#"Review the supplied generated image against the recorded generation prompt and parameters below.
 
 Return only one strict JSON object with exactly these fields:
 - "caption": a concise, factual caption of the image

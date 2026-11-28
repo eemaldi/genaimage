@@ -23,6 +23,7 @@ failed. Fix the first failing check and run `doctor` again.
 | `disk` | Free space for `paths.runs`: warning under 5 GiB, error under 512 MiB. | Free space or move `paths.runs` to a larger disk. |
 | `ports` | The server, ComfyUI and the LLM use different addresses, and the ComfyUI address answers like ComfyUI. | Give each service its own port. |
 | `event_sinks` | Every `[[sinks]]` entry is running and delivering. `ok` when none is configured; `warning` when a sink is retrying an event, or has dropped, dead-lettered, failed or resynchronised events since the server started; `error` when a sink is not running, its task stopped, or its last three deliveries failed. The items list each sink with its counters (including retries), whether it is retrying, and its last redacted error with the time. | Fix the endpoint or path named in the item, read the dead-letter log (see [event sinks](configuration.md#event-sinks)), and restart the server to reset the counters. |
+| `assistant_prompts` | Each editable assistant prompt template under `assistant/prompts` in the data directory is the current default, missing, or an older default awaiting its automatic upgrade. `warning` lists each template you have edited with its path, its stored SHA-256 and the current default's SHA-256, because newer default instructions do not reach an edited file; `error` when the prompts directory is not a regular directory inside the data directory. | See [adopting new prompt instructions](#adopting-new-assistant-prompt-instructions). |
 
 The portal shows the same report on the Diagnostics page (`#/diagnostics`).
 Doctor only contacts the endpoints in your configuration and never prints the
@@ -30,6 +31,34 @@ LLM API key.
 
 The sections below cover the most common causes. Exit code `6` from `doctor`
 means at least one check is an `error`; warnings and skipped checks exit `0`.
+
+## Adopting new assistant prompt instructions
+
+Prompt templates live in `assistant/prompts/<name>.md` in the data directory.
+GenAImage replaces a template only when it is an unmodified older default; the
+old text is kept as `<name>.md.previous` (an older `.previous` that you wrote
+yourself is moved to `<name>.md.previous.<hash prefix>`, never overwritten).
+A template you have edited is never changed, so the `assistant_prompts` doctor
+check warns when it differs from the current default.
+
+To adopt the new instructions after editing a template:
+
+1. Stop `genaimage serve` or wait until no assistant request is running.
+2. Move your edited file aside, for example
+   `mv system.md system.md.mine`, and keep it outside the prompts directory if
+   you want a clean listing.
+3. Use the template again (for the system prompt, send an assistant message):
+   the loader finds the file missing and writes the current default. `doctor`
+   only inspects and never writes.
+4. Compare `system.md.mine` with the new `system.md` and re-apply your changes.
+
+The doctor warning shows both hashes; the stored hash matches `sha256sum` of
+your file. If an upgrade fails, the error names the file and what was already
+written. The doctor warns beforehand when a `.previous` path is a directory or
+symlink. If you edit a template at the moment it is upgraded, your edit is
+kept as `<name>.md.previous` and the doctor warns about it: re-apply it to the
+new file, then move the `.previous` file away. Fix the cause of a failure and
+load again.
 
 ## `doctor` cannot connect
 

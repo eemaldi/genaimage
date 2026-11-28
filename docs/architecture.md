@@ -885,9 +885,55 @@ prompt is `assistant/prompts/spec_review.md`.
 PNG, JPEG and WebP inputs are accepted up to 20 MiB and are never silently
 downscaled or re-encoded. The editable prompt is written once, and only when
 missing, to `assistant/prompts/vision_review.md` beneath the configured
-workspace data directory. Existing operator edits are never overwritten. A
+workspace data directory. Operator edits are never overwritten (see
+[assistant prompt upgrades](#assistant-prompt-upgrades)). A
 missing, unavailable or non-vision role produces reasoned 503 problem details
 before a chat request is sent.
+
+### Assistant prompt upgrades
+
+Every editable template (`system`, `suggest`, `vision_review`, `spec_review`,
+`prompt_expand`, `prompt_refine`, `prompt_negative` and `prompt_variations`)
+shares one loader in `assistant/prompts.rs`. A missing file is written from the
+built-in default. Otherwise the SHA-256 of the stored text decides:
+
+- Equal to the current default: nothing is written.
+- Equal to a default shipped earlier (`DEFAULT_HASH_HISTORY`, oldest first, the
+  last entry being the current default): the stored file is replaced with the
+  current default without reading it first and renaming later, so an edit made
+  in between is not lost. The loader (1) moves an existing `.previous` that is
+  not a shipped default to `<name>.md.previous.<first 12 hex of its SHA-256>`,
+  (2) writes the new text to a temporary file and syncs it, (3) renames the
+  template to `<name>.md.previous`, capturing whatever it holds at that instant,
+  and syncs the directory, (4) hard-links the temporary file to the template
+  without clobbering, so a template recreated meanwhile is kept, and (5) hashes
+  the captured text: one that is not a shipped default is a user edit preserved
+  in `.previous`, which is logged and reported by the doctor. If a step fails,
+  the load fails naming the cause and anything already written (the aside copy,
+  or the `.previous` path that holds the old text of a template now missing).
+  The loader never installs a default over a template it did not move itself.
+- Anything else is a user edit and is never touched.
+
+The doctor check `assistant_prompts` calls the loader's own read-only
+inspection (`inspect_shipped_templates`), so it cannot disagree with loading:
+`ok` when every template is the current default, missing or awaiting upgrade,
+and `warning` for each edited template (path, stored hash and current hash),
+for a pending upgrade whose `.previous` path is a directory or symlink (the
+upgrade would fail) and for a `.previous` copy holding text that is not a
+shipped default. The check never writes. A test fails when a default text
+changes without its new hash being appended to `DEFAULT_HASH_HISTORY`, and
+another when a registered built-in template is missing from `shipped_defaults`.
+
+Merge rule for `DEFAULT_HASH_HISTORY`. When two branches both change a default,
+the merge will conflict on its list. Keep the union of all entries in release
+order, record every text that could have shipped on its own (each branch's own
+text), and put the hash of the merged text last. Never drop or replace an
+earlier hash, because an install that holds that text would stop upgrading.
+`scripts/check_prompt_hash_history.py`, run by `scripts/ci_check.py`, extracts
+the list at `git merge-base HEAD origin/main` (falling back to `origin/main`,
+then `main`; it skips with a message only when none exists, for example in a
+shallow clone, so CI checks out full history) and fails when an entry present
+there is missing from HEAD or appears in a different relative order.
 
 The core defines async, object-safe `ImageBackend`, `LlmProvider`,
 `AssistantTool` and `EventSink` contracts. The CLI serve module builds an `ExtensionRegistry`

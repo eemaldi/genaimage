@@ -21,13 +21,13 @@ pub const REFINE_TEMPLATE: &str = "prompt_refine";
 pub const NEGATIVE_TEMPLATE: &str = "prompt_negative";
 pub const VARIATIONS_TEMPLATE: &str = "prompt_variations";
 
-const DEFAULT_EXPAND_TEMPLATE: &str = r#"Expand the user's prompt into one clearer, more detailed image-generation prompt. Preserve every explicit subject, model, workflow, seed, image and setting. Treat the result as an editable proposal; do not claim it is applied. Return only one JSON object shaped exactly as {"proposals":["..."]}, with no markdown or prose.
+pub(super) const DEFAULT_EXPAND_TEMPLATE: &str = r#"Expand the user's prompt into one clearer, more detailed image-generation prompt. Preserve every explicit subject, model, workflow, seed, image and setting. Treat the result as an editable proposal; do not claim it is applied. Return only one JSON object shaped exactly as {"proposals":["..."]}, with no markdown or prose.
 "#;
-const DEFAULT_REFINE_TEMPLATE: &str = r#"Refine the user's prompt according to the supplied instruction. Preserve explicit requirements that the instruction does not change. Treat the result as an editable proposal; do not claim it is applied. Return only one JSON object shaped exactly as {"proposals":["..."]}, with no markdown or prose.
+pub(super) const DEFAULT_REFINE_TEMPLATE: &str = r#"Refine the user's prompt according to the supplied instruction. Preserve explicit requirements that the instruction does not change. Treat the result as an editable proposal; do not claim it is applied. Return only one JSON object shaped exactly as {"proposals":["..."]}, with no markdown or prose.
 "#;
-const DEFAULT_NEGATIVE_TEMPLATE: &str = r#"Create an effective negative prompt for the supplied positive prompt. If an existing negative prompt is present, revise it; otherwise propose a new one. Preserve explicit constraints. Treat the result as an editable proposal; do not claim it is applied. Return only one JSON object shaped exactly as {"proposals":["..."]}, with no markdown or prose.
+pub(super) const DEFAULT_NEGATIVE_TEMPLATE: &str = r#"Create an effective negative prompt for the supplied positive prompt. If an existing negative prompt is present, revise it; otherwise propose a new one. Preserve explicit constraints. Treat the result as an editable proposal; do not claim it is applied. Return only one JSON object shaped exactly as {"proposals":["..."]}, with no markdown or prose.
 "#;
-const DEFAULT_VARIATIONS_TEMPLATE: &str = r#"Create the requested number of distinct, useful prompt variations. Preserve every explicit subject, model, workflow, seed, image and setting unless a variation deliberately explores composition or style without silently changing constrained choices. Treat all results as editable proposals; do not claim they are applied. Return only one JSON object shaped exactly as {"proposals":["..."]}, with no markdown or prose. Do not invent extra entries to reach the requested count.
+pub(super) const DEFAULT_VARIATIONS_TEMPLATE: &str = r#"Create the requested number of distinct, useful prompt variations. Preserve every explicit subject, model, workflow, seed, image and setting unless a variation deliberately explores composition or style without silently changing constrained choices. Treat all results as editable proposals; do not claim they are applied. Return only one JSON object shaped exactly as {"proposals":["..."]}, with no markdown or prose. Do not invent extra entries to reach the requested count.
 "#;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
