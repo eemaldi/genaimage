@@ -449,7 +449,7 @@
 </script>
 
 <section aria-labelledby="guided-heading">
-  <h2 id="guided-heading">Generate concept art</h2>
+  <h3 id="guided-heading">Concept art request</h3>
   <p>
     Uses spec version {specVersion.version}. Every choice below is shown again,
     with its source, before anything is submitted.
@@ -778,6 +778,12 @@
     vertical-align: top;
     padding: var(--space-1) var(--space-2);
     border-block-end: 1px solid var(--border);
+  }
+  tbody th {
+    white-space: nowrap;
+  }
+  td:last-child {
+    min-width: 11rem;
   }
   .value {
     font-family: var(--font-code);
