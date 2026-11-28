@@ -3,7 +3,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,7 @@ pub(super) const DEFAULT_HASH_HISTORY: &[(&str, &[&str])] = &[
             "9d7357e09f1468731fcf87439bedd41bd7068601dfc509164ddd4882dec098c2",
             "bf8538285912c38d7abfcd61f3d36d7e40f63241d9f34d3b3e97247dd1030bc4",
             "45e30011b110a1f590566b7aaf2d298dd8ed76bf08eaa9c77d7ec45aefb9e804",
+            "d0f875c4f5bba5feee1dddf6f40f2ec701f1da5208d9d9d422d5f9fe216620e7",
         ],
     ),
     (
@@ -256,6 +257,7 @@ fn inspect(
         Some(dirs) => dirs.prompts.join(&filename),
         None => data_dir.join("assistant").join("prompts").join(&filename),
     };
+    let reading = upgrade_guard();
     let stored = match dirs {
         Some(dirs) => {
             match safe_file::open_regular_beneath(&dirs.root, &dirs.prompts, Path::new(&filename))
@@ -276,6 +278,7 @@ fn inspect(
         }
         None => None,
     };
+    drop(reading);
     let stored_sha256 = stored
         .as_ref()
         .map(|content| sha256_hex(content.as_bytes()));
@@ -336,14 +339,16 @@ fn load_blocking(data_dir: &Path, name: &str, builtin: &[u8]) -> Result<PromptTe
         }
         PromptStatus::Current | PromptStatus::Edited => {}
     }
-    let mut file =
-        safe_file::open_regular_beneath(&dirs.root, &dirs.prompts, Path::new(&found.filename))
-            .ok_or_else(|| {
-                HarnessError::Configuration(format!(
-                "assistant prompt template '{}' is not a regular file beneath the data directory",
-                path.display()
-            ))
-            })?;
+    let upgrading = upgrade_guard();
+    let opened =
+        safe_file::open_regular_beneath(&dirs.root, &dirs.prompts, Path::new(&found.filename));
+    drop(upgrading);
+    let mut file = opened.ok_or_else(|| {
+        HarnessError::Configuration(format!(
+            "assistant prompt template '{}' is not a regular file beneath the data directory",
+            path.display()
+        ))
+    })?;
     let mut content = String::new();
     file.read_to_string(&mut content)?;
     let sha256 = sha256_hex(content.as_bytes());
@@ -394,6 +399,19 @@ enum Upgrade {
     Concurrent,
 }
 
+/// Serialises upgrades within this process so two loaders cannot both rename
+/// over `.previous`. Two processes sharing one data directory are not covered:
+/// that narrow race can still replace a `.previous` copy.
+static UPGRADE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Readers take it too, so none sees the template missing between an upgrade's
+/// rename and link.
+fn upgrade_guard() -> std::sync::MutexGuard<'static, ()> {
+    UPGRADE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Seams for tests to act between the steps of an upgrade.
 struct UpgradeSteps<'a> {
     after_inspect: &'a dyn Fn(),
@@ -426,6 +444,7 @@ fn upgrade_default(
     builtin: &[u8],
     steps: &UpgradeSteps,
 ) -> Result<Upgrade> {
+    let _serialised = upgrade_guard();
     let name = filename.trim_end_matches(".md");
     let previous = dirs.prompts.join(format!("{filename}.previous"));
     let mut written = String::new();
@@ -502,13 +521,16 @@ fn upgrade_default(
             return Ok(Upgrade::Concurrent)
         }
         Err(error) => {
-            let moved = if captured {
+            let moved = if !captured {
+                String::new()
+            } else if fs::rename(&previous, path).is_ok() {
+                sync_directory(&dirs.prompts);
+                "; the old text was restored to the template".to_owned()
+            } else {
                 format!(
                     "; the template is missing and its old text is in '{}'",
                     previous.display()
                 )
-            } else {
-                String::new()
             };
             return Err(failure(
                 "the new default could not be installed",
@@ -774,6 +796,32 @@ mod tests {
         );
         assert_eq!(outcome.unwrap(), Upgrade::Concurrent);
         assert_eq!(read(&root, "system.md"), DEFAULT_SYSTEM_PROMPT);
+        assert_eq!(names(&root), ["system.md"]);
+    }
+
+    #[test]
+    fn a_failed_install_restores_the_old_template() {
+        let root = tempfile::tempdir().unwrap();
+        store(&root, "system.md", OLD_SYSTEM);
+        let dir = prompts_dir(&root);
+        let (outcome, _) = upgrade_with(
+            &root,
+            &UpgradeSteps {
+                after_inspect: &|| {},
+                after_rename: &|| {
+                    for entry in fs::read_dir(&dir).unwrap() {
+                        let entry = entry.unwrap();
+                        if entry.file_name().to_string_lossy().ends_with(".tmp") {
+                            fs::remove_file(entry.path()).unwrap();
+                        }
+                    }
+                },
+            },
+        );
+        let error = outcome.unwrap_err().to_string();
+        assert!(error.contains("could not be installed"), "{error}");
+        assert!(error.contains("restored to the template"), "{error}");
+        assert_eq!(read(&root, "system.md"), OLD_SYSTEM);
         assert_eq!(names(&root), ["system.md"]);
     }
 

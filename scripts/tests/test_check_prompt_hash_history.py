@@ -1,4 +1,7 @@
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from scripts import check_prompt_hash_history as guard
 
@@ -41,6 +44,22 @@ class HistoryTests(unittest.TestCase):
         parsed = guard.parse_history((guard.ROOT / guard.SOURCE).read_text(encoding="utf-8"))
         self.assertEqual(len(parsed), 8)
         self.assertTrue(all(parsed.values()))
+
+
+class MissingRefTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        subprocess.run(["git", "init", "-q", "-b", "topic"], cwd=self.root, check=True)
+
+    def test_a_missing_ref_is_skipped_locally(self):
+        self.assertEqual(guard.check(self.root, strict=False), [])
+
+    def test_a_missing_ref_is_an_error_in_ci(self):
+        errors = guard.check(self.root, strict=True)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("cannot run in CI", errors[0])
 
 
 if __name__ == "__main__":

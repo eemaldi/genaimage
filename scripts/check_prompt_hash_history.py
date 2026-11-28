@@ -1,5 +1,6 @@
 """Fail when a branch drops, replaces or reorders an earlier DEFAULT_HASH_HISTORY entry."""
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -47,16 +48,22 @@ def compare(base, head):
     return errors
 
 
-def check(root=ROOT):
+def skipped(reason, strict):
+    if strict:
+        return [f"DEFAULT_HASH_HISTORY guard cannot run in CI: {reason}"]
+    print(f"DEFAULT_HASH_HISTORY guard skipped: {reason}")
+    return []
+
+
+def check(root=ROOT, strict=None):
+    strict = bool(os.environ.get("CI")) if strict is None else strict
     ref = base_ref(root)
     if ref is None:
-        print("DEFAULT_HASH_HISTORY guard skipped: no main or origin/main ref (shallow clone? fetch full history).")
-        return []
+        return skipped("no main or origin/main ref (shallow clone? fetch full history).", strict)
     shown = git(root, "show", f"{ref}:{SOURCE}")
     base = parse_history(shown) if shown is not None else None
     if base is None:
-        print(f"DEFAULT_HASH_HISTORY guard skipped: {SOURCE} has no history at {ref[:12]}.")
-        return []
+        return skipped(f"{SOURCE} has no history at {ref[:12]} or git show failed.", strict)
     head = parse_history((root / SOURCE).read_text(encoding="utf-8"))
     if head is None:
         return [f"{SOURCE}: DEFAULT_HASH_HISTORY is missing"]
