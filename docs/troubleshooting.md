@@ -53,9 +53,12 @@ To adopt the new instructions after editing a template:
 4. Compare `system.md.mine` with the new `system.md` and re-apply your changes.
 
 The doctor warning shows both hashes; the stored hash matches `sha256sum` of
-your file. If an upgrade fails, the error names the file and whether the
-`.previous` copy was written. Fix the cause, such as a `.previous` that is a
-directory, and load again.
+your file. If an upgrade fails, the error names the file and what was already
+written. The doctor warns beforehand when a `.previous` path is a directory or
+symlink. If you edit a template at the moment it is upgraded, your edit is
+kept as `<name>.md.previous` and the doctor warns about it: re-apply it to the
+new file, then move the `.previous` file away. Fix the cause of a failure and
+load again.
 
 ## `doctor` cannot connect
 

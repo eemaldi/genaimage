@@ -900,23 +900,40 @@ built-in default. Otherwise the SHA-256 of the stored text decides:
 - Equal to the current default: nothing is written.
 - Equal to a default shipped earlier (`DEFAULT_HASH_HISTORY`, oldest first, the
   last entry being the current default): the stored file is replaced with the
-  current default. The old text is first saved as `<name>.md.previous`, then
-  the new text is written to a temporary file in the same directory, synced and
-  renamed over the template, so readers never see a partial file. An existing
-  `.previous` that holds a shipped default is replaced; anything else is moved
-  to `<name>.md.previous.<first 12 hex of its SHA-256>` and never overwritten.
-  If saving `.previous` fails, the template is left unchanged and the load
-  fails naming the cause; if the final rename fails, the error says the copy
-  was written and the template still holds the old default.
+  current default without reading it first and renaming later, so an edit made
+  in between is not lost. The loader (1) moves an existing `.previous` that is
+  not a shipped default to `<name>.md.previous.<first 12 hex of its SHA-256>`,
+  (2) writes the new text to a temporary file and syncs it, (3) renames the
+  template to `<name>.md.previous`, capturing whatever it holds at that instant,
+  and syncs the directory, (4) hard-links the temporary file to the template
+  without clobbering, so a template recreated meanwhile is kept, and (5) hashes
+  the captured text: one that is not a shipped default is a user edit preserved
+  in `.previous`, which is logged and reported by the doctor. If a step fails,
+  the load fails naming the cause and anything already written (the aside copy,
+  or the `.previous` path that holds the old text of a template now missing).
+  The loader never installs a default over a template it did not move itself.
 - Anything else is a user edit and is never touched.
 
 The doctor check `assistant_prompts` calls the loader's own read-only
 inspection (`inspect_shipped_templates`), so it cannot disagree with loading:
 `ok` when every template is the current default, missing or awaiting upgrade,
-and `warning` listing the path, stored hash and current hash of each edited
-template. The check never writes. A test fails when a default text changes
-without its new hash being appended to `DEFAULT_HASH_HISTORY`; the failure
-message prints the hash to append, and the old entries must stay.
+and `warning` for each edited template (path, stored hash and current hash),
+for a pending upgrade whose `.previous` path is a directory or symlink (the
+upgrade would fail) and for a `.previous` copy holding text that is not a
+shipped default. The check never writes. A test fails when a default text
+changes without its new hash being appended to `DEFAULT_HASH_HISTORY`, and
+another when a registered built-in template is missing from `shipped_defaults`.
+
+Merge rule for `DEFAULT_HASH_HISTORY`. When two branches both change a default,
+the merge will conflict on its list. Keep the union of all entries in release
+order, record every text that could have shipped on its own (each branch's own
+text), and put the hash of the merged text last. Never drop or replace an
+earlier hash, because an install that holds that text would stop upgrading.
+`scripts/check_prompt_hash_history.py`, run by `scripts/ci_check.py`, extracts
+the list at `git merge-base HEAD origin/main` (falling back to `origin/main`,
+then `main`; it skips with a message only when none exists, for example in a
+shallow clone, so CI checks out full history) and fails when an entry present
+there is missing from HEAD or appears in a different relative order.
 
 The core defines async, object-safe `ImageBackend`, `LlmProvider`,
 `AssistantTool` and `EventSink` contracts. The CLI serve module builds an `ExtensionRegistry`

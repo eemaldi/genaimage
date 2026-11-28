@@ -996,6 +996,28 @@ fn prompts_check(inspected: Result<Vec<PromptTemplateState>, String>) -> DoctorC
             )
         }
     };
+    let blocked: Vec<String> = states
+        .iter()
+        .filter(|state| state.status == PromptStatus::UpgradePending)
+        .filter_map(|state| state.previous_blocker.as_ref())
+        .map(|path| {
+            format!(
+                "{}: not a regular file, so the pending upgrade of its template will fail",
+                path.display()
+            )
+        })
+        .collect();
+    if !blocked.is_empty() {
+        return DoctorCheck::warning(
+            ASSISTANT_PROMPTS,
+            format!(
+                "{} assistant prompt template upgrade(s) will fail because the .previous path is not a regular file.",
+                blocked.len()
+            ),
+            "Move or remove each listed path; the template keeps its old default until then.",
+        )
+        .with_items(blocked);
+    }
     let edited: Vec<String> = states
         .iter()
         .filter(|state| state.status == PromptStatus::Edited)
@@ -1019,6 +1041,27 @@ fn prompts_check(inspected: Result<Vec<PromptTemplateState>, String>) -> DoctorC
             FIX,
         )
         .with_items(edited);
+    }
+    let unshipped: Vec<String> = states
+        .iter()
+        .filter_map(|state| state.previous_unshipped.as_ref())
+        .map(|path| {
+            format!(
+                "{}: holds text that is not a shipped default",
+                path.display()
+            )
+        })
+        .collect();
+    if !unshipped.is_empty() {
+        return DoctorCheck::warning(
+            ASSISTANT_PROMPTS,
+            format!(
+                "{} .previous copy(ies) hold text that is not a shipped default, for example an edit preserved while a template was upgraded.",
+                unshipped.len()
+            ),
+            "Re-apply anything you want to keep to the current template, then move the .previous file away.",
+        )
+        .with_items(unshipped);
     }
     let pending = states
         .iter()
@@ -1361,6 +1404,60 @@ mod tests {
         );
         assert_eq!(check.status, DoctorStatus::Ok);
         assert!(check.fix.is_none() && check.items.is_empty());
+    }
+
+    fn prompt_state(status: PromptStatus) -> PromptTemplateState {
+        PromptTemplateState {
+            name: "system".into(),
+            path: "/data/assistant/prompts/system.md".into(),
+            status,
+            stored_sha256: Some("old".into()),
+            current_sha256: "new".into(),
+            previous_blocker: None,
+            previous_unshipped: None,
+        }
+    }
+
+    #[test]
+    fn a_pending_prompt_upgrade_is_ok_with_a_note() {
+        let check = prompts_check(Ok(vec![prompt_state(PromptStatus::UpgradePending)]));
+        assert_eq!(check.status, DoctorStatus::Ok);
+        assert!(
+            check
+                .summary
+                .contains("1 older default(s) are replaced on next use, keeping a .previous copy."),
+            "{}",
+            check.summary
+        );
+    }
+
+    #[test]
+    fn a_current_prompt_template_is_ok_without_a_note() {
+        let check = prompts_check(Ok(vec![prompt_state(PromptStatus::Current)]));
+        assert_eq!(check.status, DoctorStatus::Ok);
+        assert_eq!(
+            check.summary,
+            "Every assistant prompt template is the current default or has none stored yet."
+        );
+    }
+
+    #[test]
+    fn a_blocked_prompt_upgrade_warns_with_the_path() {
+        let mut state = prompt_state(PromptStatus::UpgradePending);
+        state.previous_blocker = Some("/data/assistant/prompts/system.md.previous".into());
+        let check = prompts_check(Ok(vec![state]));
+        assert_eq!(check.status, DoctorStatus::Warning);
+        assert!(check.items[0].contains("system.md.previous"));
+        assert!(check.items[0].contains("upgrade of its template will fail"));
+    }
+
+    #[test]
+    fn an_unshipped_previous_copy_warns_with_the_path() {
+        let mut state = prompt_state(PromptStatus::Current);
+        state.previous_unshipped = Some("/data/assistant/prompts/system.md.previous".into());
+        let check = prompts_check(Ok(vec![state]));
+        assert_eq!(check.status, DoctorStatus::Warning);
+        assert!(check.items[0].contains("system.md.previous"));
     }
 
     #[test]

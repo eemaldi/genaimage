@@ -196,6 +196,12 @@ pub struct PromptTemplateState {
     pub status: PromptStatus,
     pub stored_sha256: Option<String>,
     pub current_sha256: String,
+    /// The `.previous` path when an upgrade would fail because it is not a
+    /// regular file.
+    pub previous_blocker: Option<PathBuf>,
+    /// The `.previous` path when it holds text that is not a shipped default,
+    /// for example a user edit an upgrade preserved.
+    pub previous_unshipped: Option<PathBuf>,
 }
 
 struct PromptDirs {
@@ -205,7 +211,6 @@ struct PromptDirs {
 
 struct Inspection {
     state: PromptTemplateState,
-    stored: Option<String>,
     filename: String,
 }
 
@@ -278,6 +283,8 @@ fn inspect(
         None => PromptStatus::Missing,
         Some(stored_sha256) => classify(name, stored_sha256, &current_sha256),
     };
+    let (previous_blocker, previous_unshipped) =
+        inspect_previous(&path, &filename, name, &current_sha256);
     Ok(Inspection {
         state: PromptTemplateState {
             name: name.to_owned(),
@@ -285,10 +292,31 @@ fn inspect(
             status,
             stored_sha256,
             current_sha256,
+            previous_blocker,
+            previous_unshipped,
         },
-        stored,
         filename,
     })
+}
+
+/// Looks at `<name>.md.previous` without writing: `(blocker, unshipped)`.
+fn inspect_previous(
+    path: &Path,
+    filename: &str,
+    name: &str,
+    current_sha256: &str,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let previous = path.with_file_name(format!("{filename}.previous"));
+    match fs::symlink_metadata(&previous) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            let unshipped = fs::read(&previous)
+                .map(|text| sha256_hex(&text))
+                .is_ok_and(|sha256| sha256 != current_sha256 && !previously_shipped(name, &sha256));
+            (None, unshipped.then_some(previous))
+        }
+        Ok(_) => (Some(previous), None),
+        Err(_) => (None, None),
+    }
 }
 
 fn load_blocking(data_dir: &Path, name: &str, builtin: &[u8]) -> Result<PromptTemplate> {
@@ -298,8 +326,13 @@ fn load_blocking(data_dir: &Path, name: &str, builtin: &[u8]) -> Result<PromptTe
     match found.state.status {
         PromptStatus::Missing => create_default(&dirs, name, &path, builtin)?,
         PromptStatus::UpgradePending => {
-            let old = found.stored.as_deref().unwrap_or_default();
-            upgrade_default(&dirs, &found.filename, &path, old, builtin)?;
+            let outcome = upgrade_default(&dirs, &found.filename, &path, builtin, &NO_STEPS)?;
+            if outcome == Upgrade::UserEditPreserved {
+                eprintln!(
+                    "assistant prompt template '{0}' was edited while it was upgraded; the edit is preserved in '{0}.previous'",
+                    path.display()
+                );
+            }
         }
         PromptStatus::Current | PromptStatus::Edited => {}
     }
@@ -342,72 +375,157 @@ fn write_synced(path: &Path, content: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Writes `content` to a temporary file beside `target`, syncs it and renames
-/// it over `target`, so readers see the old or the new file and never a part.
-fn replace_atomically(dir: &Path, target: &Path, content: &[u8]) -> std::io::Result<()> {
-    let temporary = dir.join(format!(".upgrade-{}.tmp", Uuid::new_v4()));
-    write_synced(&temporary, content)?;
-    if let Err(error) = fs::rename(&temporary, target) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
+fn sync_directory(dir: &Path) {
     if let Ok(directory) = fs::File::open(dir) {
         let _ = directory.sync_all();
     }
-    Ok(())
 }
 
-/// Replaces an older shipped default with the current one. The old text is
-/// first saved as `<name>.md.previous`; if that file holds anything that is
-/// not a shipped default it is moved to `<name>.md.previous.<sha256 prefix>`
-/// rather than overwritten.
+/// What an upgrade found in the template at the instant it was moved aside.
+#[derive(Debug, Eq, PartialEq)]
+enum Upgrade {
+    /// The old shipped default was kept as `.previous`.
+    Replaced,
+    /// The captured text was not a shipped default: a user edit made after the
+    /// inspection, kept as `.previous`.
+    UserEditPreserved,
+    /// The template vanished or was recreated while upgrading; whatever is
+    /// there now was kept.
+    Concurrent,
+}
+
+/// Seams for tests to act between the steps of an upgrade.
+struct UpgradeSteps<'a> {
+    after_inspect: &'a dyn Fn(),
+    after_rename: &'a dyn Fn(),
+}
+
+const NO_STEPS: UpgradeSteps<'static> = UpgradeSteps {
+    after_inspect: &|| {},
+    after_rename: &|| {},
+};
+
+/// Replaces an older shipped default with the current one without reading
+/// first and renaming later, so a user edit cannot be lost in between:
+///
+/// 1. an existing `.previous` that is not a shipped default is moved to
+///    `<name>.md.previous.<sha256 prefix>`;
+/// 2. the new default is written and synced to a temporary file;
+/// 3. the template is renamed to `.previous`, capturing whatever it holds at
+///    that instant, and the directory is synced;
+/// 4. the temporary file is hard-linked to the template without clobbering: a
+///    template recreated meanwhile is kept;
+/// 5. the captured text is hashed; anything that is not a shipped default is a
+///    user edit preserved in `.previous`.
+///
+/// Every error says what was already written.
 fn upgrade_default(
     dirs: &PromptDirs,
     filename: &str,
     path: &Path,
-    old: &str,
     builtin: &[u8],
-) -> Result<()> {
+    steps: &UpgradeSteps,
+) -> Result<Upgrade> {
     let name = filename.trim_end_matches(".md");
     let previous = dirs.prompts.join(format!("{filename}.previous"));
-    let unchanged = |reason: &str, error: &dyn std::fmt::Display| {
+    let mut written = String::new();
+    let failure = |reason: &str, error: &dyn std::fmt::Display, written: &str| {
         HarnessError::Configuration(format!(
-            "assistant prompt template '{}' was not upgraded and is unchanged: {reason}: {error}",
+            "assistant prompt template '{}' was not upgraded: {reason}: {error}{written}",
             path.display()
         ))
     };
     match fs::symlink_metadata(&previous) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            let kept = fs::read(&previous)
-                .map_err(|error| unchanged("the existing .previous copy cannot be read", &error))?;
+            let kept = fs::read(&previous).map_err(|error| {
+                failure("the existing .previous copy cannot be read", &error, "")
+            })?;
             let kept_sha256 = sha256_hex(&kept);
             if !previously_shipped(name, &kept_sha256) && kept_sha256 != sha256_hex(builtin) {
                 let aside = dirs
                     .prompts
                     .join(format!("{filename}.previous.{}", &kept_sha256[..12]));
                 fs::rename(&previous, &aside).map_err(|error| {
-                    unchanged("the existing .previous copy cannot be moved aside", &error)
+                    failure(
+                        "the existing .previous copy cannot be moved aside",
+                        &error,
+                        "",
+                    )
                 })?;
+                written = format!(
+                    "; the earlier .previous copy was moved to '{}'",
+                    aside.display()
+                );
             }
         }
         Ok(_) => {
-            return Err(unchanged(
+            return Err(failure(
                 "the .previous path is not a regular file",
                 &previous.display(),
+                "",
             ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(unchanged("the .previous path cannot be inspected", &error)),
+        Err(error) => {
+            return Err(failure(
+                "the .previous path cannot be inspected",
+                &error,
+                "",
+            ))
+        }
     }
-    replace_atomically(&dirs.prompts, &previous, old.as_bytes())
-        .map_err(|error| unchanged("the old text could not be saved as .previous", &error))?;
-    replace_atomically(&dirs.prompts, path, builtin).map_err(|error| {
-        HarnessError::Configuration(format!(
-            "assistant prompt template '{}' was not upgraded and still holds the old default; \
-             its copy was written to '{}': {error}",
-            path.display(),
-            previous.display()
-        ))
+    let temporary = dirs
+        .prompts
+        .join(format!(".upgrade-{}.tmp", Uuid::new_v4()));
+    write_synced(&temporary, builtin)
+        .map_err(|error| failure("the new default could not be written", &error, &written))?;
+    (steps.after_inspect)();
+    let captured = match fs::rename(path, &previous) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(failure(
+                "the old text could not be saved as .previous; the template is unchanged",
+                &error,
+                &written,
+            ));
+        }
+    };
+    sync_directory(&dirs.prompts);
+    (steps.after_rename)();
+    let linked = fs::hard_link(&temporary, path);
+    let _ = fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => sync_directory(&dirs.prompts),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(Upgrade::Concurrent)
+        }
+        Err(error) => {
+            let moved = if captured {
+                format!(
+                    "; the template is missing and its old text is in '{}'",
+                    previous.display()
+                )
+            } else {
+                String::new()
+            };
+            return Err(failure(
+                "the new default could not be installed",
+                &error,
+                &format!("{moved}{written}"),
+            ));
+        }
+    }
+    if !captured {
+        return Ok(Upgrade::Concurrent);
+    }
+    let sha256 = fs::read(&previous).map(|text| sha256_hex(&text));
+    Ok(match sha256 {
+        Ok(sha256) if !previously_shipped(name, &sha256) && sha256 != sha256_hex(builtin) => {
+            Upgrade::UserEditPreserved
+        }
+        _ => Upgrade::Replaced,
     })
 }
 
@@ -583,12 +701,185 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("was not upgraded and is unchanged"),
+            error.contains("was not upgraded") && error.contains("not a regular file"),
             "{error}"
         );
         assert!(error.contains(".previous"), "{error}");
         assert_eq!(read(&root, "system.md"), OLD_SYSTEM);
         assert_eq!(names(&root), ["system.md", "system.md.previous"]);
+    }
+
+    fn upgrade_with(root: &tempfile::TempDir, steps: &UpgradeSteps) -> (Result<Upgrade>, PathBuf) {
+        let dirs = prompt_dirs(&root.path().join("data"), true)
+            .unwrap()
+            .unwrap();
+        let path = dirs.prompts.join("system.md");
+        let outcome = upgrade_default(
+            &dirs,
+            "system.md",
+            &path,
+            DEFAULT_SYSTEM_PROMPT.as_bytes(),
+            steps,
+        );
+        (outcome, path)
+    }
+
+    #[test]
+    fn an_edit_made_between_inspection_and_rename_is_preserved() {
+        let root = tempfile::tempdir().unwrap();
+        store(&root, "system.md", OLD_SYSTEM);
+        let edit = prompts_dir(&root).join("system.md");
+        let (outcome, _) = upgrade_with(
+            &root,
+            &UpgradeSteps {
+                after_inspect: &|| fs::write(&edit, "my late edit\n").unwrap(),
+                after_rename: &|| {},
+            },
+        );
+        assert_eq!(outcome.unwrap(), Upgrade::UserEditPreserved);
+        assert_eq!(read(&root, "system.md.previous"), "my late edit\n");
+        assert_eq!(read(&root, "system.md"), DEFAULT_SYSTEM_PROMPT);
+        assert_eq!(names(&root), ["system.md", "system.md.previous"]);
+    }
+
+    #[test]
+    fn a_template_recreated_after_the_rename_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        store(&root, "system.md", OLD_SYSTEM);
+        let template = prompts_dir(&root).join("system.md");
+        let (outcome, _) = upgrade_with(
+            &root,
+            &UpgradeSteps {
+                after_inspect: &|| {},
+                after_rename: &|| fs::write(&template, "recreated\n").unwrap(),
+            },
+        );
+        assert_eq!(outcome.unwrap(), Upgrade::Concurrent);
+        assert_eq!(read(&root, "system.md"), "recreated\n");
+        assert_eq!(read(&root, "system.md.previous"), OLD_SYSTEM);
+        assert_eq!(names(&root), ["system.md", "system.md.previous"]);
+    }
+
+    #[test]
+    fn a_template_removed_before_the_rename_is_replaced_by_the_default() {
+        let root = tempfile::tempdir().unwrap();
+        store(&root, "system.md", OLD_SYSTEM);
+        let template = prompts_dir(&root).join("system.md");
+        let (outcome, _) = upgrade_with(
+            &root,
+            &UpgradeSteps {
+                after_inspect: &|| fs::remove_file(&template).unwrap(),
+                after_rename: &|| {},
+            },
+        );
+        assert_eq!(outcome.unwrap(), Upgrade::Concurrent);
+        assert_eq!(read(&root, "system.md"), DEFAULT_SYSTEM_PROMPT);
+        assert_eq!(names(&root), ["system.md"]);
+    }
+
+    #[test]
+    fn a_failure_after_moving_a_previous_copy_aside_names_it() {
+        let root = tempfile::tempdir().unwrap();
+        store(&root, "system.md", OLD_SYSTEM);
+        store(&root, "system.md.previous", "my notes\n");
+        let previous = prompts_dir(&root).join("system.md.previous");
+        let (outcome, _) = upgrade_with(
+            &root,
+            &UpgradeSteps {
+                after_inspect: &|| fs::create_dir(&previous).unwrap(),
+                after_rename: &|| {},
+            },
+        );
+        let error = outcome.unwrap_err().to_string();
+        let aside = format!("system.md.previous.{}", &sha256_hex(b"my notes\n")[..12]);
+        assert!(error.contains(&aside), "{error}");
+        assert!(error.contains("the template is unchanged"), "{error}");
+        assert_eq!(read(&root, &aside), "my notes\n");
+        assert_eq!(read(&root, "system.md"), OLD_SYSTEM);
+        assert!(!names(&root).iter().any(|name| name.ends_with(".tmp")));
+    }
+
+    #[tokio::test]
+    async fn concurrent_loaders_agree_on_the_new_default() {
+        let root = tempfile::tempdir().unwrap();
+        store(&root, "system.md", OLD_SYSTEM);
+        let templates = templates(&root);
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let templates = templates.clone();
+                tokio::spawn(async move { templates.load("system").await })
+            })
+            .collect();
+        for handle in handles {
+            assert_eq!(
+                handle.await.unwrap().unwrap().content,
+                DEFAULT_SYSTEM_PROMPT
+            );
+        }
+        assert_eq!(read(&root, "system.md"), DEFAULT_SYSTEM_PROMPT);
+        assert!(!names(&root).iter().any(|name| name.ends_with(".tmp")));
+    }
+
+    #[test]
+    fn inspection_flags_an_unusable_or_unshipped_previous_path() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        store(&root, "system.md", OLD_SYSTEM);
+        fs::create_dir(prompts_dir(&root).join("system.md.previous")).unwrap();
+        store(&root, "suggest.md", DEFAULT_SUGGEST_PROMPT);
+        store(&root, "suggest.md.previous", "kept edit\n");
+        store(&root, "spec_review.md", DEFAULT_SPEC_REVIEW_PROMPT);
+        store(&root, "spec_review.md.previous", DEFAULT_SPEC_REVIEW_PROMPT);
+        let states = inspect_shipped_templates(&data).unwrap();
+        let find = |name: &str| states.iter().find(|state| state.name == name).unwrap();
+        let canonical = prompts_dir(&root).canonicalize().unwrap();
+        assert_eq!(
+            find("system").previous_blocker,
+            Some(canonical.join("system.md.previous"))
+        );
+        assert_eq!(
+            find("suggest").previous_unshipped,
+            Some(canonical.join("suggest.md.previous"))
+        );
+        assert_eq!(find("spec_review").previous_unshipped, None);
+        assert_eq!(find("vision_review").previous_blocker, None);
+    }
+
+    #[test]
+    fn every_registered_builtin_is_a_shipped_default() {
+        let sources = [
+            include_str!("prompt_assist.rs"),
+            include_str!("suggest.rs"),
+            include_str!("vision.rs"),
+            include_str!("spec_review.rs"),
+        ];
+        let shipped: Vec<&str> = shipped_defaults().iter().map(|(name, _)| *name).collect();
+        let mut registered = vec![SYSTEM_PROMPT_TEMPLATE];
+        for source in sources {
+            for call in source.split("register_builtin(").skip(1) {
+                let argument = call.split(',').next().unwrap().trim();
+                if argument.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+                    let constant = match argument {
+                        "EXPAND_TEMPLATE" => EXPAND_TEMPLATE,
+                        "REFINE_TEMPLATE" => REFINE_TEMPLATE,
+                        "NEGATIVE_TEMPLATE" => NEGATIVE_TEMPLATE,
+                        "VARIATIONS_TEMPLATE" => VARIATIONS_TEMPLATE,
+                        "SUGGEST_PROMPT_TEMPLATE" => SUGGEST_PROMPT_TEMPLATE,
+                        "VISION_REVIEW_PROMPT_TEMPLATE" => VISION_REVIEW_PROMPT_TEMPLATE,
+                        "SPEC_REVIEW_PROMPT_TEMPLATE" => SPEC_REVIEW_PROMPT_TEMPLATE,
+                        other => panic!("map the registered template constant {other} here"),
+                    };
+                    registered.push(constant);
+                }
+            }
+        }
+        registered.sort_unstable();
+        let mut expected = shipped.clone();
+        expected.sort_unstable();
+        assert_eq!(
+            registered, expected,
+            "every register_builtin call needs an entry in shipped_defaults and DEFAULT_HASH_HISTORY"
+        );
     }
 
     #[tokio::test]

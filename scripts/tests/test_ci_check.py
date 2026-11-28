@@ -19,6 +19,7 @@ class RunnerTests(unittest.TestCase):
              mock.patch.object(ci_check, 'check_skill_mirrors', return_value=[]) as mirrors, \
              mock.patch.object(ci_check, 'check_skill_lock', return_value=[]), \
              mock.patch.object(ci_check.check_openapi, 'check', return_value=[]), \
+             mock.patch.object(ci_check.check_prompt_hash_history, 'check', return_value=[]), \
              mock.patch.object(ci_check, 'check_runtime_tooling', return_value=[]) as tooling, \
              mock.patch.object(ci_check, 'run_command', side_effect=command_results or (lambda *args: True)) as run, \
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

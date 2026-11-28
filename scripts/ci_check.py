@@ -10,9 +10,10 @@ from pathlib import Path
 from urllib.parse import unquote
 
 if __package__:
-    from . import check_openapi
+    from . import check_openapi, check_prompt_hash_history
 else:
     import check_openapi
+    import check_prompt_hash_history
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -327,6 +328,7 @@ def main():
         ("Skill lock", check_skill_lock),
         ("OpenAPI structure", check_openapi.check),
         ("CLI client boundary", check_cli_client_boundary),
+        ("Prompt hash history", lambda: check_prompt_hash_history.check(ROOT)),
         ("Portal lockfile", lambda: check_portal_lockfile(portal) if portal_present else []),
         ("Prerequisites", lambda: check_runtime_tooling(portal_present)),
     ]
