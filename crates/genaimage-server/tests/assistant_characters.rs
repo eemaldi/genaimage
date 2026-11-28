@@ -237,9 +237,11 @@ async fn the_character_tools_are_compact_and_the_run_tools_stay_full() {
             );
             assert_eq!(tool.json_schema()["additionalProperties"], false);
         }
-        let submit = tool(&api, "submit_run");
-        assert!(submit.requires_confirmation());
-        assert_eq!(submit.confirmation_tier(), ConfirmationTier::Full);
+        for name in ["submit_run", "cancel_run"] {
+            let tool = tool(&api, name);
+            assert!(tool.requires_confirmation(), "{name}");
+            assert_eq!(tool.confirmation_tier(), ConfirmationTier::Full, "{name}");
+        }
         assert_eq!(
             serde_json::to_value(ConfirmationTier::Compact).unwrap(),
             "compact"
@@ -625,8 +627,7 @@ async fn decide_output_approves_and_undoes_with_the_current_decision_in_the_prev
         "{already}"
     );
 
-    let undo =
-        json!({"character_id": id, "output_id": output, "spec_version": 1, "decision": "cleared"});
+    let undo = json!({"character_id": id, "output_id": output, "spec_version": 1, "decision": "cleared", "clears": "approved"});
     let shown = preview(&api, "decide_output", undo.clone()).await.unwrap();
     assert_eq!(shown["current_decision"]["decision"], "approved");
     assert_eq!(shown["current_decision"]["note"], "lovely");
@@ -1449,8 +1450,7 @@ async fn an_undo_must_name_the_version_of_the_decision_it_clears() {
     .await;
     let conversation = start_conversation(&api, "Undo").await;
 
-    let wrong =
-        json!({"character_id": id, "output_id": output, "spec_version": 2, "decision": "cleared"});
+    let wrong = json!({"character_id": id, "output_id": output, "spec_version": 2, "decision": "cleared", "clears": "approved"});
     let turn = propose(
         &api,
         &llm,
@@ -1463,7 +1463,7 @@ async fn an_undo_must_name_the_version_of_the_decision_it_clears() {
     assert!(turn.required.is_none(), "no card for a mismatched undo");
     let error = turn.tool_results[0].error.as_deref().unwrap();
     assert!(
-        error.contains("approved against spec version 1, not 2"),
+        error.contains("approved against spec version 1, not approved against spec version 2"),
         "{error}"
     );
     // The service refuses it too, so a decision that raced the preview cannot
@@ -1477,8 +1477,7 @@ async fn an_undo_must_name_the_version_of_the_decision_it_clears() {
     );
     assert_eq!(count(&api, "character_output_decisions").await, 1);
 
-    let exact =
-        json!({"character_id": id, "output_id": output, "spec_version": 1, "decision": "cleared"});
+    let exact = json!({"character_id": id, "output_id": output, "spec_version": 1, "decision": "cleared", "clears": "approved"});
     let turn = propose(&api, &llm, &conversation, "decide_output", exact, &[]).await;
     let required = turn.required.expect("the exact undo is a card");
     assert_eq!(required.preview.as_ref().unwrap()["undoable"], false);
@@ -1487,6 +1486,158 @@ async fn an_undo_must_name_the_version_of_the_decision_it_clears() {
     assert_eq!(history["decisions"][0]["decision"], "cleared");
     assert_eq!(history["decisions"][0]["spec_version"], 1);
     assert_eq!(count(&api, "character_output_decisions").await, 2);
+}
+
+#[tokio::test]
+async fn an_undo_must_name_the_kind_of_the_decision_it_clears() {
+    let (api, _llm) = start().await;
+    install_workflow(&api);
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let output = completed_run(&api, 1, Some(json!({"id": id, "spec_version": 1}))).await;
+    let decide = |decision: &str| {
+        let (id, output) = (id.clone(), output.clone());
+        let decision = decision.to_owned();
+        let api = &api;
+        async move {
+            api_json(
+                api,
+                &format!("/api/v1/characters/{id}/decisions"),
+                &json!({"output_id": output, "spec_version": 1, "decision": decision}),
+            )
+            .await
+        }
+    };
+    decide("approved").await;
+    let undo = |clears: Option<&str>| {
+        let mut arguments = json!({
+            "character_id": id, "output_id": output, "spec_version": 1, "decision": "cleared"
+        });
+        if let Some(clears) = clears {
+            arguments["clears"] = json!(clears);
+        }
+        arguments
+    };
+
+    // The kind is part of the reviewed arguments: missing or misplaced is refused.
+    let missing = preview(&api, "decide_output", undo(None))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&missing, HarnessError::InvalidToolArguments(text) if text.contains("must name the decision it clears")),
+        "{missing}"
+    );
+    let misplaced = preview(
+        &api,
+        "decide_output",
+        json!({"character_id": id, "output_id": output, "spec_version": 1,
+               "decision": "approved", "clears": "approved"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(misplaced, HarnessError::InvalidToolArguments(_)),
+        "{misplaced}"
+    );
+    let wrong_kind = preview(&api, "decide_output", undo(Some("rejected")))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(wrong_kind, HarnessError::CharacterConflict(_))
+            && wrong_kind
+                .to_string()
+                .contains("approved against spec version 1, not rejected against spec version 1"),
+        "{wrong_kind}"
+    );
+    preview(&api, "decide_output", undo(Some("approved")))
+        .await
+        .unwrap();
+
+    // The card showed approved at version 1; the output is rejected at the same
+    // version before the user confirms. The write refuses, in its transaction.
+    decide("rejected").await;
+    let raced = confirmed(&api, "decide_output", "undo-kind", undo(Some("approved")))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(raced, HarnessError::CharacterConflict(_)),
+        "{raced}"
+    );
+    assert_eq!(count(&api, "character_output_decisions").await, 2);
+    let current = api
+        .core
+        .characters()
+        .current_state(&id, &output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.decision.as_str(), "rejected");
+
+    confirmed(&api, "decide_output", "undo-kind-2", undo(Some("rejected")))
+        .await
+        .unwrap();
+    assert!(api
+        .core
+        .characters()
+        .current_state(&id, &output)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(count(&api, "character_output_decisions").await, 3);
+}
+
+#[tokio::test]
+async fn another_characters_output_is_an_argument_error_in_the_preview_and_a_conflict_in_the_write()
+{
+    let (api, llm) = start().await;
+    install_workflow(&api);
+    let mara = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let other = create_character(&api, json!({"name": "Ines", "spec": spec()})).await;
+    let output = completed_run(&api, 1, Some(json!({"id": mara, "spec_version": 1}))).await;
+    let decide = |character: &str| json!({"character_id": character, "output_id": output, "spec_version": 1, "decision": "approved"});
+    let conversation = start_conversation(&api, "Wrong character").await;
+
+    let turn = propose(
+        &api,
+        &llm,
+        &conversation,
+        "decide_output",
+        decide(&mara),
+        &[],
+    )
+    .await;
+    let required = turn.required.expect("the owning character is a card");
+
+    // Reviewing the same card against another character is a malformed
+    // argument, not a state that moved on: 422, not 409.
+    let error = client(&api)
+        .preview_assistant_confirmation(
+            &conversation,
+            &required.confirmation_id,
+            &AssistantConfirmationPreviewRequest {
+                arguments: decide(&other),
+            },
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(problem_status(error), StatusCode::UNPROCESSABLE_ENTITY);
+    let refused = preview(&api, "decide_output", decide(&other))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, HarnessError::InvalidCharacterRequest(_))
+            && refused.to_string().contains("was generated for character"),
+        "{refused}"
+    );
+
+    // The write keeps the REST mapping, a conflict.
+    let written = confirmed(&api, "decide_output", "wrong-character", decide(&other))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(written, HarnessError::CharacterConflict(_)),
+        "{written}"
+    );
+    assert_eq!(count(&api, "character_output_decisions").await, 0);
 }
 
 #[tokio::test]
@@ -1762,6 +1913,81 @@ async fn an_upload_id_anywhere_in_the_arguments_must_be_one_the_user_attached() 
         .expect_err("refused");
     assert_eq!(problem_status(swapped), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(count(&api, "characters").await, 0);
+
+    // An Edit decision is scanned too, even with a token from a valid preview.
+    let reviewed = client(&api)
+        .preview_assistant_confirmation(
+            &conversation,
+            &required.confirmation_id,
+            &AssistantConfirmationPreviewRequest {
+                arguments: hiding(&mine),
+            },
+        )
+        .await
+        .unwrap();
+    let edit = client(&api)
+        .decide_assistant_confirmation(
+            &conversation,
+            &required.confirmation_id,
+            &AssistantConfirmationRequest {
+                decision: AssistantConfirmationDecisionKind::Edit,
+                arguments: Some(hiding(&theirs)),
+                reason: None,
+                preview_token: Some(reviewed.preview_token),
+            },
+        )
+        .await;
+    let Err(Error::Problem(problem)) = edit else {
+        panic!("an edit that swaps in an unattached upload must be refused");
+    };
+    assert_eq!(problem.status, 422);
+    assert!(
+        problem.detail.contains("not attached by the user"),
+        "{}",
+        problem.detail
+    );
+    assert_eq!(count(&api, "characters").await, 0);
+}
+
+#[tokio::test]
+async fn only_a_stored_upload_is_enforced_so_a_lookalike_digest_passes() {
+    let (api, llm) = start().await;
+    let conversation = start_conversation(&api, "Lookalike").await;
+    let lookalike = format!("sha256:{}", "ab".repeat(32));
+    let mut nested = spec();
+    nested["elements"][0]["description"] = json!(format!("cf. {lookalike}"));
+    nested["style_notes"] = json!(lookalike);
+    let turn = propose(
+        &api,
+        &llm,
+        &conversation,
+        "create_character",
+        json!({"name": "Lookalike", "spec": nested}),
+        &[],
+    )
+    .await;
+    assert!(turn.required.is_some(), "{:?}", turn.tool_results);
+
+    // The same shape that is a stored upload is enforced.
+    let stored = upload(&api, 60).await;
+    let other = start_conversation(&api, "Stored").await;
+    let mut hiding = spec();
+    hiding["style_notes"] = json!(stored);
+    let turn = propose(
+        &api,
+        &llm,
+        &other,
+        "create_character",
+        json!({"name": "Hider", "spec": hiding}),
+        &[],
+    )
+    .await;
+    assert!(turn.required.is_none());
+    assert!(turn.tool_results[0]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("not attached by the user"));
 }
 
 fn mentions_upload(schema: &Value) -> bool {

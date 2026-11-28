@@ -361,7 +361,27 @@ struct DecideArguments {
     spec_version: u32,
     decision: Decision,
     #[serde(default)]
+    clears: Option<Decision>,
+    #[serde(default)]
     note: Option<String>,
+}
+
+impl DecideArguments {
+    /// The kind of decision an undo clears. An undo names it, so the reviewed
+    /// arguments, and the transaction that writes the undo, bind the kind as
+    /// well as the spec version of the decision the user saw.
+    fn undone(&self) -> Result<Option<Decision>> {
+        match (self.decision, self.clears) {
+            (Decision::Cleared, Some(Decision::Approved | Decision::Rejected)) => Ok(self.clears),
+            (Decision::Cleared, _) => Err(HarnessError::InvalidToolArguments(
+                "an undo must name the decision it clears: set clears to 'approved' or 'rejected', matching the current decision, and spec_version to its version. Nothing was done.".into(),
+            )),
+            (_, None) => Ok(None),
+            (_, Some(_)) => Err(HarnessError::InvalidToolArguments(
+                "clears applies only to a cleared decision. Nothing was done.".into(),
+            )),
+        }
+    }
 }
 
 struct DecideOutputTool(Arc<Harness>);
@@ -373,7 +393,7 @@ impl AssistantTool for DecideOutputTool {
     }
 
     fn description(&self) -> &str {
-        "Propose recording the user's decision about one output of a character: approved or rejected against one exact spec version, or cleared to undo the current decision (spec_version must be the version of the decision being undone; any other version is refused and the error names the current one). Decisions are append-only, so an undo is a new cleared record. Compact confirmation: the preview names the current decision it would replace or clear, and the user confirms with one tap. Only the user decides; a model review is an opinion, never an approval."
+        "Propose recording the user's decision about one output of a character: approved or rejected against one exact spec version, or cleared to undo the current decision (required with cleared: clears must name its kind, approved or rejected, and spec_version its version; anything else is refused and the error names the current decision). Decisions are append-only, so an undo is a new cleared record. Compact confirmation: the preview names the current decision it would replace or clear, and the user confirms with one tap. Only the user decides; a model review is an opinion, never an approval."
     }
 
     fn json_schema(&self) -> Value {
@@ -384,6 +404,7 @@ impl AssistantTool for DecideOutputTool {
                 "output_id": {"type": "string", "minLength": 1},
                 "spec_version": {"type": "integer", "minimum": 1},
                 "decision": {"type": "string", "enum": ["approved", "rejected", "cleared"]},
+                "clears": {"type": "string", "enum": ["approved", "rejected"]},
                 "note": note_schema()
             },
             "required": ["character_id", "output_id", "spec_version", "decision"],
@@ -401,6 +422,7 @@ impl AssistantTool for DecideOutputTool {
 
     async fn preview(&self, arguments: &Value) -> Result<Option<Value>> {
         let arguments: DecideArguments = parse(arguments)?;
+        let clears = arguments.undone()?;
         crate::characters::validate_output_id(&arguments.output_id)?;
         crate::characters::validate_note("note", arguments.note.as_deref())?;
         let service = service(&self.0);
@@ -420,7 +442,7 @@ impl AssistantTool for DecideOutputTool {
             .as_ref()
             .filter(|link| link.id != arguments.character_id)
         {
-            return Err(HarnessError::CharacterConflict(format!(
+            return Err(HarnessError::InvalidCharacterRequest(format!(
                 "Output '{}' was generated for character '{}', not '{}'; nothing would be written.",
                 arguments.output_id, link.id, arguments.character_id
             )));
@@ -436,13 +458,15 @@ impl AssistantTool for DecideOutputTool {
                 )))
             }
             (Decision::Cleared, Some(current))
-                if current.spec_version != arguments.spec_version =>
+                if Some(current.decision) != clears
+                    || current.spec_version != arguments.spec_version =>
             {
                 return Err(HarnessError::CharacterConflict(format!(
-                    "The current decision on output '{}' is {} against spec version {}, not {}; an undo must name the version of the decision it clears. Nothing would be written.",
+                    "The current decision on output '{}' is {} against spec version {}, not {} against spec version {}; an undo must name the decision it clears. Nothing would be written.",
                     arguments.output_id,
                     current.decision.as_str(),
                     current.spec_version,
+                    clears.map_or("none", Decision::as_str),
                     arguments.spec_version
                 )))
             }
@@ -514,18 +538,27 @@ impl AssistantTool for DecideOutputTool {
     async fn invoke(&self, context: ToolContext, arguments: Value) -> Result<Value> {
         let key = key(&context, self.name())?;
         let arguments: DecideArguments = parse(&arguments)?;
-        let written = service(&self.0)
-            .record_exact_decision_written(
-                &arguments.character_id,
-                NewDecision {
-                    output_id: arguments.output_id,
-                    spec_version: arguments.spec_version,
-                    decision: arguments.decision,
-                    note: arguments.note,
-                },
-                Some(&key),
-            )
-            .await?;
+        let clears = arguments.undone()?;
+        let character_id = arguments.character_id;
+        let request = NewDecision {
+            output_id: arguments.output_id,
+            spec_version: arguments.spec_version,
+            decision: arguments.decision,
+            note: arguments.note,
+        };
+        let service = service(&self.0);
+        let written = match clears {
+            Some(clears) => {
+                service
+                    .record_exact_decision_written(&character_id, request, clears, Some(&key))
+                    .await?
+            }
+            None => {
+                service
+                    .record_decision_written(&character_id, request, Some(&key))
+                    .await?
+            }
+        };
         let decision = written.record;
         Ok(json!({
             "decision_id": decision.id,

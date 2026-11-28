@@ -356,9 +356,9 @@ overwrite), `decide_output` (`approved`, `rejected`, or `cleared` as the undo),
 `attach_reference` and `remove_reference` (soft). Only decisions and attached
 references can be undone, and each preview says so with `undoable`; a spec is
 never undone, because a mistaken version is corrected by a new one. An undo
-(`cleared`) must name the spec version of the decision it clears, which the
-preview and the write check in one transaction, so it cannot be recorded against
-another version. Each passes the confirmation ID
+(`cleared`) must name the kind (`clears`) and the spec version of the decision
+it clears, which the preview and the write check in one transaction, so it
+cannot be recorded against another kind or version. Each passes the confirmation ID
 to the character service as its `IdempotencyKey`, so a retried decision replays
 the first write; its result says `replayed`, and the same key with another
 request is an `IdempotencyConflict`, never reported as success. Their previews
@@ -391,11 +391,14 @@ not an assistant choice: it is accepted without an attachment, and the full card
 shows the image among the effective values, with its source where the preview
 labels one. The check lives in the runtime and fails closed: besides what a tool
 declares, any string in the arguments, at any depth, that is spelled as an upload
-ID must be an upload the user attached here, so a tool that forgets to declare
-an upload is still held to the rule. The declaration gives a clearer message, and
+ID and resolves to a stored upload must be an upload the user attached here, so
+a tool that forgets to declare an upload is still held to the rule. The scan
+resolves before it enforces, because a checkpoint profile revision shares the
+`sha256:<64 hex>` spelling: a candidate the store reports absent is ignored, one
+it cannot read is enforced, and without an upload store every candidate is. The declaration gives a clearer message, and
 a conformance test requires every built-in tool whose schema can carry an
 upload to declare it. A message attachment and an `attach_reference` upload must
-also verify against the upload store (size and SHA-256), so a corrupt image is
+also verify against the upload store (size, SHA-256 and media type), so a corrupt image is
 refused before anything is stored.
 
 ### Live event stream

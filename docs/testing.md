@@ -55,7 +55,7 @@ The current scripted scenarios cover:
 - editing after a fresh preview token;
 - refusal of a stale preview token while the confirmation remains pending;
 - double confirmation creating one run;
-- cancellation during an active stream; and
+- cancellation during an active stream;
 - a clear preflight error for a text model without tool support;
 - the generation tools (`assistant_generation_tools.rs`): a fake-LLM chat that
   reads a character spec to `complete: true`, inspects `character-portrait`,
@@ -80,7 +80,8 @@ The current scripted scenarios cover:
   when the character moves on; plus the unattached-upload refusal for
   `propose_run` and `submit_run` image parameters; the exact-version undo;
   stale compact cards answering 409; reorder-only diffs; the fail-closed scan
-  for an undeclared upload ID and the conformance test that every tool whose
+  for an undeclared upload ID, which still lets a profile revision through;
+  an undo that names the kind as well as the version; and the conformance test that every tool whose
   schema can carry an upload declares it; a corrupt upload refused early; and a
   preset-bound image shown in the full card. The core tests in
   `assistant/tests.rs` cover the tier after a reload, an interrupted compact

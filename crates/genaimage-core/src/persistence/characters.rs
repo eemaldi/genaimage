@@ -805,7 +805,7 @@ impl RunRepository {
         &self,
         character_id: &str,
         request: &NewDecision,
-        exact_undo: bool,
+        exact_undo: Option<Decision>,
         keyed: Option<&Keyed>,
     ) -> Result<Written<OutputDecision>> {
         let NewDecision {
@@ -841,11 +841,14 @@ impl RunRepository {
                             "Output '{output_id}' has no current decision for character '{character_id}' to clear; nothing was written."
                         )));
                     };
-                    if exact_undo && current.spec_version != spec_version {
+                    if let Some(clears) = exact_undo.filter(|clears| {
+                        *clears != current.decision || current.spec_version != spec_version
+                    }) {
                         return Err(HarnessError::CharacterConflict(format!(
-                            "The current decision on output '{output_id}' is {} against spec version {}, not {spec_version}; an undo must name the version of the decision it clears. Nothing was written.",
+                            "The current decision on output '{output_id}' is {} against spec version {}, not {} against spec version {spec_version}; an undo must name the decision it clears. Nothing was written.",
                             current.decision.as_str(),
-                            current.spec_version
+                            current.spec_version,
+                            clears.as_str()
                         )));
                     }
                 }
@@ -1151,7 +1154,7 @@ impl AsyncRunRepository {
         &self,
         character_id: String,
         request: NewDecision,
-        exact_undo: bool,
+        exact_undo: Option<Decision>,
         keyed: Option<Keyed>,
     ) -> Result<Written<OutputDecision>> {
         self.call(move |repo| {

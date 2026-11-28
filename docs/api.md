@@ -123,12 +123,17 @@ repeated. Anything else returns 400 and stores nothing. The message persists the
 attachments, and a message in the conversation detail lists them as
 `attachments: [{"upload_id", "media_type", "byte_size"}]` (omitted when empty).
 Each attachment must also still read back from the upload store with its
-recorded size and SHA-256; a corrupt or missing image is a 400 and stores
-nothing. The assistant is told each ID and media type, never the pixels, and a
+recorded size, SHA-256 and media type (detected from its first bytes); a
+corrupt, mislabelled or missing image is a 400 and stores nothing. The assistant is told each ID and media type, never the pixels, and a
 tool call may name an upload only if the user attached it in this conversation.
 The runtime enforces that for every tool, declared or not: any string in the
 arguments, at any depth, that is spelled as an upload ID (`sha256:` and 64
-lowercase hex digits) must be an upload the user attached here. A call that
+lowercase hex digits) and resolves to a stored upload must be an upload the user
+attached here. The spelling alone is not enough, because a checkpoint profile
+revision (`checkpoint_profile_revision`) has the same grammar: a candidate the
+upload store reports as absent is not an upload and is ignored, a candidate the
+store cannot read is enforced, and a service without an upload store enforces
+every candidate. A call that
 names any other upload is answered to the model as a tool error
 (`... was not attached by the user in this conversation; nothing was done ...`)
 before any preview, with no confirmation and no write. The same check refuses
@@ -164,14 +169,18 @@ The headline counts a reorder (`elements +0 -0 ~0 reordered`). A changed element
 `{"id", "fields": [...], "before": {...}, "after": {...}}`, a changed palette
 entry the same with `name`. `decide_output` previews the `current_decision` it
 would replace or clear and the `resulting_state`. A `cleared` decision must
-carry the `spec_version` of the decision it clears; any other version is
-refused in the preview and again in the write, and the error names the current
-decision and its version. (The plain `POST /characters/{id}/decisions` API
+carry `clears` (`approved` or `rejected`) and the `spec_version` of the decision
+it clears; any other kind or version is refused in the preview and again in the
+write, in the same transaction, and the error names the current decision and its
+version. A `clears` that is missing, or given with another decision, is an
+argument error. An output generated for another character is a 422
+`invalid-character-request` in the preview; the write keeps the REST mapping,
+409 `character-conflict`. (The plain `POST /characters/{id}/decisions` API
 still accepts a `cleared` decision against any version.) The tool results
 include `replayed`, true when a retried decision found its first write.
 
 Every compact preview carries `undoable`. It is `true` for an `approved` or
-`rejected` decision (undo it with `decide_output` and `cleared`, naming the same
+`rejected` decision (undo it with `decide_output`, `cleared`, `clears` and the same
 spec version) and for `attach_reference` (undo it with `remove_reference` and the
 `reference_id` in the result). It is `false` for `create_character` and
 `update_character_spec`, which have no undo: a mistaken spec is corrected by
