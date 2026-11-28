@@ -354,3 +354,301 @@ it('supports keyboard entry to the edit dialog and returns focus on close', asyn
   await waitFor(() => expect(dialog.hasAttribute('open')).toBe(false));
   expect(document.activeElement).toBe(edit);
 });
+
+const submitPreviewText = `{
+  "workflow_id":"gen-flow",
+  "workflow_revision":"revision-1",
+  "preset":"portrait",
+  "checkpoint_profile":{"id":"base","revision":"profile-rev-3","ignored":["unrelated"]},
+  "character":{"id":"char-1","name":"Mara","spec_version":1,"latest_spec_version":2},
+  "parameters":{"seed":9007199254740993,"steps":30,"cfg":2.0,"shift":-0.0},
+  "effective_values":[
+    {"parameter":"seed","value":9007199254740993,"source":"user"},
+    {"parameter":"steps","value":30,"source":"preset"},
+    {"parameter":"cfg","value":2.0,"source":"checkpoint_profile","checkpoint_profile":"base"}
+  ],
+  "inherited_inputs":[
+    {"parameter":"shift","node":"3","input":"shift","value":-0.0,"source":"workflow"}
+  ],
+  "issues":[]
+}`;
+
+const cancelPreviewText = (status: string) => `{
+  "run_id":"run-9","workflow_id":"gen-flow","workflow_revision":"revision-1",
+  "status":"${status}","created_at":"2026-01-01T00:00:00Z","batch_id":null,
+  "character":{"id":"char-1","name":"Mara","spec_version":1,"latest_spec_version":1},
+  "action":"Ask ComfyUI to stop this run. It is cancelled only when its status says so."
+}`;
+
+function cancelConfirmation(overrides: Partial<Confirmation> = {}) {
+  return confirmation({
+    tool: 'cancel_run',
+    arguments: { run_id: 'run-9' },
+    json_schema: {
+      type: 'object',
+      required: ['run_id'],
+      properties: { run_id: { type: 'string' } },
+    },
+    preview: parseAssistantJson(cancelPreviewText('queued')),
+    ...overrides,
+  });
+}
+
+const cancelResult = {
+  run_id: 'run-9',
+  workflow_id: 'gen-flow',
+  status: 'cancelling',
+  cancellation_requested: true,
+  cancelled: false,
+  note: 'ComfyUI was asked to stop this run.',
+};
+
+function mockSettled(
+  tool: string,
+  status: Confirmation['status'],
+  result: unknown,
+  error?: string,
+) {
+  vi.spyOn(api, 'decideAssistantConfirmation').mockResolvedValue(stream());
+  vi.spyOn(api, 'listAssistantToolCalls').mockResolvedValue({
+    tool_calls: [
+      {
+        id: 1,
+        conversation_id: 'conversation-1',
+        confirmation_id: 'confirmation-1',
+        confirmation_status: status,
+        tool_call_id: 'tool-1',
+        tool,
+        proposed_arguments: {},
+        validation_outcome: 'valid',
+        decision: 'confirm',
+        invocation_ok: status === 'succeeded',
+        invocation_result: result,
+        invocation_error: error,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ],
+  });
+}
+
+it('shows the profile pin, the character link and the source of every submitted value', () => {
+  render(ConfirmationCard, {
+    confirmation: confirmation({
+      preview: parseAssistantJson(submitPreviewText),
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(screen.getByText('profile-rev-3')).toBeTruthy();
+  expect(
+    screen.getByText(/not applied, the workflow lacks: unrelated/),
+  ).toBeTruthy();
+  expect(screen.getByText('Mara')).toBeTruthy();
+  expect(
+    screen.getByText(/not the latest spec version \(latest is 2\)/),
+  ).toBeTruthy();
+  expect(screen.getByText('9007199254740993')).toBeTruthy();
+  expect(screen.getByText('user')).toBeTruthy();
+  expect(screen.getByText('preset')).toBeTruthy();
+  expect(screen.getByText('checkpoint profile base')).toBeTruthy();
+  expect(screen.getByText('2.0')).toBeTruthy();
+  expect(screen.getByText(/Inherited workflow inputs/)).toBeTruthy();
+  expect(screen.getByText('-0.0')).toBeTruthy();
+  expect(screen.getByText(/node 3 input shift/)).toBeTruthy();
+  expect(
+    screen.getByText(
+      /does not carry the checkpoint profile pin or the character link/,
+    ),
+  ).toBeTruthy();
+});
+
+it('says so when a submission names no profile and no character', () => {
+  const plain = submitPreviewText
+    .replace(/"checkpoint_profile":\{[^}]*\},/, '"checkpoint_profile":null,')
+    .replace(/"character":\{[^}]*\},/, '"character":null,');
+  render(ConfirmationCard, {
+    confirmation: confirmation({ preview: parseAssistantJson(plain) }),
+    conversationId: 'conversation-1',
+  });
+  expect(screen.getAllByText('(none)').length).toBeGreaterThanOrEqual(2);
+});
+
+it('words a cancellation as a request and never as a submission', async () => {
+  mockSettled('cancel_run', 'succeeded', cancelResult);
+  const user = userEvent.setup();
+  render(ConfirmationCard, {
+    confirmation: cancelConfirmation(),
+    conversationId: 'conversation-1',
+  });
+  expect(screen.getByRole('heading', { name: 'Cancel run' })).toBeTruthy();
+  expect(screen.getByText('Not cancelled.')).toBeTruthy();
+  expect(screen.queryByText(/Not submitted/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Confirm run' })).toBeNull();
+  expect(screen.getByText('queued')).toBeTruthy();
+  expect(screen.queryByRole('link', { name: 'Open in Generate' })).toBeNull();
+  await user.click(
+    screen.getByRole('button', { name: 'Request cancellation' }),
+  );
+  expect(
+    await screen.findByText(
+      'Cancellation requested; the run is cancelled only when its status says so.',
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.queryByText('The backend confirmed the submitted run.'),
+  ).toBeNull();
+  expect(screen.getByText('cancelling')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open run run-9' })).toBeTruthy();
+});
+
+it('shows the replacement preview when the run changed status before a cancellation', async () => {
+  vi.spyOn(api, 'decideAssistantConfirmation').mockRejectedValue(
+    new ApiProblemError({
+      type: 'urn:genaimage:problem:confirmation-preview-changed',
+      title: 'Conflict',
+      status: 409,
+      detail: 'The run changed since you reviewed it.',
+      recovery: 'Review the replacement preview.',
+      preview: parseAssistantJson(cancelPreviewText('running')),
+      preview_token: 'replacement-token',
+    }),
+  );
+  const user = userEvent.setup();
+  render(ConfirmationCard, {
+    confirmation: cancelConfirmation(),
+    conversationId: 'conversation-1',
+  });
+  await user.click(
+    screen.getByRole('button', { name: 'Request cancellation' }),
+  );
+  expect(await screen.findByText('running')).toBeTruthy();
+  expect(screen.queryByText('queued')).toBeNull();
+  expect(screen.getByText(/The run changed since the proposal/)).toBeTruthy();
+  await user.click(
+    screen.getByRole('button', { name: 'Confirm replacement preview' }),
+  );
+  expect(api.decideAssistantConfirmation).toHaveBeenLastCalledWith(
+    'conversation-1',
+    'confirmation-1',
+    { decision: 'confirm', preview_token: 'replacement-token' },
+    expect.anything(),
+  );
+});
+
+it('restores a pending cancellation preview after a reload', async () => {
+  vi.spyOn(api, 'previewAssistantConfirmation').mockResolvedValue({
+    preview: parseAssistantJson(cancelPreviewText('running')),
+    preview_token: 'restored-token',
+  });
+  render(ConfirmationCard, {
+    confirmation: cancelConfirmation({
+      preview: undefined,
+      preview_token: '',
+      json_schema: {},
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(await screen.findByText('running')).toBeTruthy();
+  expect(
+    (
+      screen.getByRole('button', {
+        name: 'Request cancellation',
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
+});
+
+it('renders a persisted cancellation without calling the run submitted', () => {
+  render(ConfirmationCard, {
+    confirmation: cancelConfirmation({
+      status: 'succeeded',
+      preview: undefined,
+      preview_token: '',
+      json_schema: {},
+      invocation_result: parseAssistantJson(JSON.stringify(cancelResult)),
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(
+    screen.getByText(
+      'Cancellation requested; the run is cancelled only when its status says so.',
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/confirmed the submitted run/)).toBeNull();
+  expect(screen.getByText('cancelling')).toBeTruthy();
+});
+
+it('renders a persisted cancellation that is unknown without success', () => {
+  render(ConfirmationCard, {
+    confirmation: cancelConfirmation({
+      status: 'outcome_unknown',
+      preview: undefined,
+      invocation_error: 'Outcome unknown. Check run_status for run-9.',
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(
+    screen.getByText(/cancellation may or may not have been sent/),
+  ).toBeTruthy();
+  expect(screen.getByText(/Check run_status for run-9/)).toBeTruthy();
+  expect(screen.queryByText(/Cancellation requested/)).toBeNull();
+});
+
+it('renders a persisted submission with its pins and the reported status after a reload', () => {
+  render(ConfirmationCard, {
+    confirmation: confirmation({
+      status: 'succeeded',
+      preview: undefined,
+      preview_token: '',
+      json_schema: {},
+      invocation_result: parseAssistantJson(
+        `{"run_id":"run-1","status":"queued","in_progress":false,"workflow_id":"gen-flow",
+          "workflow_revision":"revision-1",
+          "checkpoint_profile":{"id":"base","revision":"profile-rev-3"},
+          "character":{"id":"char-1","spec_version":1},"replayed":false}`,
+      ),
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(
+    screen.getByText('The backend confirmed the submitted run.'),
+  ).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open run run-1' })).toBeTruthy();
+  expect(screen.getByText('profile-rev-3')).toBeTruthy();
+  expect(screen.getByText('char-1')).toBeTruthy();
+  expect(screen.getByText('queued')).toBeTruthy();
+});
+
+it('does not call a submission that is still in progress confirmed', () => {
+  render(ConfirmationCard, {
+    confirmation: confirmation({
+      status: 'succeeded',
+      preview: undefined,
+      invocation_result: parseAssistantJson(
+        `{"run_id":"run-1","status":"submitting","in_progress":true,"replayed":true,
+          "note":"The submission under this confirmation is still in progress."}`,
+      ),
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(
+    screen.queryByText('The backend confirmed the submitted run.'),
+  ).toBeNull();
+  expect(screen.getByText(/not yet confirmed as queued/)).toBeTruthy();
+  expect(screen.getByText('submitting')).toBeTruthy();
+});
+
+it('names the run written under an unknown submission outcome', () => {
+  render(ConfirmationCard, {
+    confirmation: confirmation({
+      status: 'outcome_unknown',
+      preview: undefined,
+      invocation_error:
+        "Outcome unknown. Run 'run-1' was written under this confirmation. Do not submit it again.",
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(screen.getByText(/Run 'run-1' was written/)).toBeTruthy();
+  expect(
+    screen.queryByText('The backend confirmed the submitted run.'),
+  ).toBeNull();
+});

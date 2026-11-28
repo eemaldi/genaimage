@@ -10,7 +10,19 @@
   import Button from '../ui/Button.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import ProblemDetails, { type Problem } from '../ui/ProblemDetails.svelte';
-  import { asRecord, asRunProposal, generateAction } from './card-utils';
+  import {
+    asCancelPreview,
+    asRecord,
+    asRunProposal,
+    CANCELLATION_REQUESTED,
+    characterIsOutdated,
+    generateAction,
+    invocationOutcome,
+    runPins,
+    sourceLabel,
+    toolCopy,
+    type RunPins,
+  } from './card-utils';
   import type { Confirmation } from './model';
 
   let {
@@ -69,7 +81,12 @@
   let previewStale = $state(false);
   let announcement = $state('');
 
-  const proposal = $derived(asRunProposal(preview));
+  const copy = $derived(toolCopy(confirmation.tool));
+  const isCancel = $derived(confirmation.tool === 'cancel_run');
+  const cancel = $derived(isCancel ? asCancelPreview(preview) : undefined);
+  const proposal = $derived(isCancel ? undefined : asRunProposal(preview));
+  const pins = $derived(runPins(preview));
+  const outcome = $derived(invocationOutcome(invocationResult));
   const generated = $derived(proposal ? generateAction(proposal) : undefined);
   const issues = $derived.by(() => {
     const record = asRecord(preview);
@@ -111,10 +128,7 @@
         : [];
     });
   });
-  const runId = $derived.by(() => {
-    const result = asRecord(invocationResult);
-    return typeof result?.run_id === 'string' ? result.run_id : undefined;
-  });
+  const runId = $derived(outcome.runId);
   const editFingerprint = $derived.by(() => {
     try {
       return formatExactJson(composeArguments(), 0);
@@ -387,7 +401,12 @@
         { signal: controller.signal },
       );
       status = 'invoking';
-      announcement = body.decision === 'reject' ? 'Rejecting…' : 'Submitting…';
+      announcement =
+        body.decision === 'reject'
+          ? 'Rejecting…'
+          : isCancel
+            ? 'Requesting cancellation…'
+            : 'Submitting…';
       await consume(stream);
       await syncPersistedState();
       editOpen = false;
@@ -395,9 +414,13 @@
       const finalStatus = String(status) as Confirmation['status'];
       announcement =
         finalStatus === 'succeeded'
-          ? 'The backend confirmed the submitted run.'
+          ? isCancel
+            ? CANCELLATION_REQUESTED
+            : outcome.inProgress
+              ? 'The submission is in progress and is not yet confirmed as queued.'
+              : 'The backend confirmed the submitted run.'
           : finalStatus === 'rejected'
-            ? 'The proposed run was rejected.'
+            ? 'The proposal was rejected.'
             : 'The server response was received.';
     } catch (error) {
       status = 'pending';
@@ -405,7 +428,9 @@
         error,
         body.decision === 'reject'
           ? 'Could not reject the proposal'
-          : 'Could not submit the decision',
+          : isCancel
+            ? 'Could not request the cancellation'
+            : 'Could not submit the decision',
       );
       if (
         error instanceof ApiProblemError &&
@@ -441,6 +466,49 @@
   }
 </script>
 
+{#snippet pinList(shown: RunPins, showNone: boolean)}
+  {#if shown.profile || shown.character || showNone}
+    <dl class="pinned">
+      {#if shown.profile}
+        <dt>Checkpoint profile</dt>
+        <dd>
+          <code>{shown.profile.id}</code>
+          {#if shown.profile.revision}
+            revision <code>{shown.profile.revision}</code>
+          {/if}
+          {#if shown.profile.ignored.length}
+            <span class="source"
+              >not applied, the workflow lacks: {shown.profile.ignored.join(
+                ', ',
+              )}</span
+            >
+          {/if}
+        </dd>
+      {:else if showNone}
+        <dt>Checkpoint profile</dt>
+        <dd>(none)</dd>
+      {/if}
+      {#if shown.character}
+        <dt>Character</dt>
+        <dd>
+          {#if shown.character.name}<strong>{shown.character.name}</strong>{/if}
+          <code>{shown.character.id}</code>, spec version
+          <code>{shown.character.specVersion}</code>
+          {#if characterIsOutdated(shown.character)}
+            <span class="source"
+              >not the latest spec version (latest is {shown.character
+                .latestSpecVersion})</span
+            >
+          {/if}
+        </dd>
+      {:else if showNone}
+        <dt>Character</dt>
+        <dd>(none)</dd>
+      {/if}
+    </dl>
+  {/if}
+{/snippet}
+
 <section
   class:needs-attention={workflowChanged}
   class="confirmation-card"
@@ -448,8 +516,8 @@
 >
   <header>
     <div>
-      <p class="eyebrow">Run confirmation</p>
-      <h3 id={`${uid}-title`}>{confirmation.tool}</h3>
+      <p class="eyebrow">{copy.eyebrow}</p>
+      <h3 id={`${uid}-title`}>{copy.title}</h3>
     </div>
     <span
       class:danger={status === 'failed' || status === 'outcome_unknown'}
@@ -460,10 +528,38 @@
   <div class="confirmation-body">
     {#if status === 'pending'}
       <p class="not-submitted">
-        <strong>Not submitted.</strong> Review every effective value before confirming.
+        <strong>{copy.notDone}</strong>
+        {copy.pending}
       </p>
     {:else if status === 'invoking'}
-      <p role="status">Submitting…</p>
+      <p role="status">
+        {isCancel ? 'Requesting cancellation…' : 'Submitting…'}
+      </p>
+    {:else if status === 'succeeded' && isCancel}
+      <p class="success" role="status">{CANCELLATION_REQUESTED}.</p>
+      {#if outcome.status}
+        <p class="note">
+          Status reported with the result: <code>{outcome.status}</code>
+        </p>
+      {/if}
+      {#if runId}
+        <a class="ui-button" href={`#/runs/${encodeURIComponent(runId)}`}
+          >Open run {runId}</a
+        >
+      {:else}
+        <p role="status">
+          The backend marked the invocation succeeded, but no run ID is
+          available. Check Jobs.
+        </p>
+      {/if}
+    {:else if status === 'succeeded' && runId && outcome.inProgress}
+      <p role="status">
+        The submission is in progress and is not yet confirmed as queued. Check
+        the run's status.
+      </p>
+      <a class="ui-button" href={`#/runs/${encodeURIComponent(runId)}`}
+        >Open run {runId}</a
+      >
     {:else if status === 'succeeded' && runId}
       <p class="success" role="status">
         The backend confirmed the submitted run.
@@ -481,24 +577,57 @@
         The invocation failed. {invocationError}
       </p>
     {:else if status === 'outcome_unknown'}
-      <p class="unknown" role="alert">
-        Outcome unknown — check Jobs / reconcile. This is not shown as success.
-      </p>
+      <p class="unknown" role="alert">{copy.unknown}</p>
+      {#if invocationError}<p class="note">{invocationError}</p>{/if}
     {:else if status === 'rejected'}
-      <p role="status">Rejected. The run was not submitted.</p>
+      <p role="status">{copy.rejected}</p>
     {:else if status === 'expired'}
-      <p role="status">Expired. The run was not submitted.</p>
+      <p role="status">{copy.expired}</p>
+    {/if}
+
+    {#if status === 'succeeded' && !isCancel && preview === undefined}
+      {#if outcome.status}
+        <p class="note">
+          Status reported with the result: <code>{outcome.status}</code>
+        </p>
+      {/if}
+      {@render pinList(outcome.pins, false)}
     {/if}
 
     {#if workflowChanged}
-      <div class="changed" role="alert">
-        <strong>The workflow changed.</strong> The replacement preview below has a
-        fresh token and must be explicitly confirmed again. No run has been submitted
-        by this change.
-      </div>
+      <div class="changed" role="alert">{copy.changed}</div>
     {/if}
 
-    {#if proposal}
+    {#if cancel}
+      <dl class="pinned">
+        <dt>Run</dt>
+        <dd><code>{cancel.runId}</code></dd>
+        <dt>Current status</dt>
+        <dd><code>{cancel.status}</code></dd>
+        {#if cancel.workflowId}
+          <dt>Workflow</dt>
+          <dd>
+            <code>{cancel.workflowId}</code>
+            {#if cancel.workflowRevision}
+              revision <code>{cancel.workflowRevision}</code>
+            {/if}
+          </dd>
+        {/if}
+        {#if cancel.createdAt}
+          <dt>Created</dt>
+          <dd><code>{cancel.createdAt}</code></dd>
+        {/if}
+        {#if cancel.batchId}
+          <dt>Batch</dt>
+          <dd><code>{cancel.batchId}</code></dd>
+        {/if}
+      </dl>
+      {@render pinList({ inherited: [], character: cancel.character }, false)}
+      <p class="note">
+        This asks ComfyUI to stop the run. It is cancelled only when its status
+        says so.
+      </p>
+    {:else if proposal}
       <dl class="pinned">
         <dt>Workflow</dt>
         <dd><code>{proposal.workflow_id}</code></dd>
@@ -507,14 +636,45 @@
         <dt>Preset</dt>
         <dd><code>{proposal.preset ?? '(none)'}</code></dd>
       </dl>
+      {@render pinList(pins, pins.effective !== undefined)}
       <div>
         <p class="label">Every effective value</p>
-        <dl class="parameters">
-          {#each Object.entries(proposal.parameters) as [name, value] (name)}
-            <dt>{name}</dt>
-            <dd><code>{formatExactJson(value, 0)}</code></dd>
-          {/each}
-        </dl>
+        {#if pins.effective}
+          <dl class="parameters">
+            {#each pins.effective as row (row.parameter)}
+              <dt>{row.parameter}</dt>
+              <dd>
+                <code>{formatExactJson(row.value, 0)}</code>
+                <span class="source"
+                  >{sourceLabel(row.source, row.profile)}</span
+                >
+              </dd>
+            {/each}
+          </dl>
+          {#if pins.inherited.length}
+            <p class="label">Inherited workflow inputs, also submitted</p>
+            <dl class="parameters">
+              {#each pins.inherited as row (row.parameter)}
+                <dt>{row.parameter}</dt>
+                <dd>
+                  <code>{formatExactJson(row.value, 0)}</code>
+                  <span class="source"
+                    >{row.source}{row.node
+                      ? `, node ${row.node} input ${row.input ?? ''}`
+                      : ''}</span
+                  >
+                </dd>
+              {/each}
+            </dl>
+          {/if}
+        {:else}
+          <dl class="parameters">
+            {#each Object.entries(proposal.parameters) as [name, value] (name)}
+              <dt>{name}</dt>
+              <dd><code>{formatExactJson(value, 0)}</code></dd>
+            {/each}
+          </dl>
+        {/if}
       </div>
     {:else if preview !== undefined}
       <p class="label">Preview</p>
@@ -534,7 +694,10 @@
 
     {#if generated?.href}
       <a class="ui-button" href={generated.href}>Open in Generate</a>
-      <p class="note">This only prefills Generate. It does not submit a run.</p>
+      <p class="note">
+        This only prefills Generate. It does not submit a run, and it does not
+        carry the checkpoint profile pin or the character link.
+      </p>
     {:else if generated?.error}
       <Button disabled>Open in Generate</Button>
       <p class="disabled-reason" role="status">
@@ -555,7 +718,7 @@
           aria-busy={busy}
           onclick={confirm}
         >
-          {workflowChanged ? 'Confirm replacement preview' : 'Confirm run'}
+          {workflowChanged ? copy.replacement : copy.confirm}
         </Button>
       </div>
     {/if}
@@ -777,6 +940,11 @@
   .editor input,
   .editor select {
     inline-size: 100%;
+  }
+  .source {
+    color: var(--muted);
+    font-size: var(--text-small);
+    margin-inline-start: var(--space-2);
   }
   .unknown {
     color: var(--danger);
