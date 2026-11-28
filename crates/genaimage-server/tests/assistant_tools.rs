@@ -77,6 +77,7 @@ fn client(api: &ApiHarness) -> Client {
 fn message(text: &str) -> SendAssistantMessageRequest {
     SendAssistantMessageRequest {
         content: vec![AssistantChatContent::Text(text.to_owned())],
+        ..Default::default()
     }
 }
 

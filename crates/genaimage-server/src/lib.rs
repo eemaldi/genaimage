@@ -97,7 +97,8 @@ impl AppState {
         let conversation_service = ConversationService::unbound(
             harness.conversation_store(),
             PromptTemplates::new(harness.config().data_dir()),
-        );
+        )
+        .with_uploads(harness.uploads());
         let lifecycle = Arc::<Lifecycle>::default();
         // LLM endpoint settings need a restart, so the startup configuration is the live one.
         let llm = &harness.config().llm;

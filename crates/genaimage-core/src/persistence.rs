@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::{characters::CharacterLink, workflow::GenerationMode, HarnessError, Result};
 
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1285,6 +1285,11 @@ const MIGRATION_16: &str = r#"
             SELECT RAISE(ABORT, 'output annotations are append-only; delete refused (output_annotations_no_delete)');
         END;
 "#;
+const MIGRATION_17: &str = r#"
+    ALTER TABLE assistant_messages ADD COLUMN attachments_json TEXT;
+    ALTER TABLE assistant_tool_confirmations
+        ADD COLUMN tier TEXT NOT NULL DEFAULT 'full' CHECK (tier IN ('full', 'compact'));
+"#;
 const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
     MIGRATION_1,
@@ -1302,6 +1307,7 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_14,
     MIGRATION_15,
     MIGRATION_16,
+    MIGRATION_17,
 ];
 
 // The first version that must already contain each table before migration.
@@ -1328,6 +1334,11 @@ const EXPECTED_TABLES: [(&str, i64, &str); 19] = [
 ];
 
 const RUN_COLUMNS_BY_VERSION: &[(i64, &str)] = &[
+    (
+        17,
+        "SELECT attachments_json FROM assistant_messages LIMIT 0",
+    ),
+    (17, "SELECT tier FROM assistant_tool_confirmations LIMIT 0"),
     (
         15,
         "SELECT linked_character_id, linked_character_spec_version FROM runs LIMIT 0",
@@ -2104,9 +2115,9 @@ mod submission_tests {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(
-            SCHEMA_VERSION, 16,
+            SCHEMA_VERSION, 17,
             "add an upgrade test for each new migration"
         );
 
@@ -2527,6 +2538,54 @@ mod submission_tests {
             Err(HarnessError::IdempotencyConflict)
         ));
         assert_eq!(reopened.list(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migration_from_version_16_keeps_confirmations_full_and_messages_without_attachments() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        let connection = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..16] {
+            connection.execute_batch(migration).unwrap();
+        }
+        connection
+            .pragma_update(None, "user_version", 16_i64)
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO assistant_conversations VALUES ('c', 't', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'm', 's', 'h', 'p');
+                 INSERT INTO assistant_messages VALUES ('u', 'c', 1, 'user', '{\"user\":[{\"text\":\"hi\"}]}', NULL, 'complete', NULL, NULL, '2026-01-01T00:00:00+00:00');
+                 INSERT INTO assistant_messages VALUES ('a', 'c', 2, 'assistant', '{\"assistant\":{\"text\":\"\",\"tool_calls\":[]}}', 'm', 'complete', NULL, NULL, '2026-01-01T00:00:01+00:00');
+                 INSERT INTO assistant_tool_confirmations (id, conversation_id, tool_call_id, tool_name, proposed_arguments_json, json_schema, source_message_id, user_message_id, model_step, status, created_at)
+                 VALUES ('k', 'c', 'call', 'submit_run', '{}', '{}', 'a', 'u', 1, 'pending', '2026-01-01T00:00:02+00:00');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let store = crate::assistant::ConversationStore::from_repository(
+            RunRepository::open(&path).unwrap(),
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let pending = store.pending_confirmation("c").await.unwrap().unwrap();
+            assert_eq!(pending.id, "k");
+            assert_eq!(pending.tier, crate::ConfirmationTier::Full);
+            let detail = store.get("c", None).await.unwrap();
+            assert!(detail
+                .messages
+                .iter()
+                .all(|message| message.attachments.is_empty()));
+            assert!(store.attached_upload_ids("c").await.unwrap().is_empty());
+            let audit = store.list_tool_audit("c", None).await.unwrap();
+            assert!(audit.iter().all(|row| row.confirmation_tier.is_none()));
+        });
+        let version: i64 = Connection::open(&path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 17);
     }
 
     #[test]

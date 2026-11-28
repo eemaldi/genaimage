@@ -49,12 +49,16 @@
           "status": {
             "$ref": "#/components/schemas/AssistantMessageStatus"
           },
+          "tier": {
+            "$ref": "#/components/schemas/AssistantConfirmationTier"
+          },
           "user_message_id": {
             "type": "string"
           }
         },
         "required": [
           "confirmation_id",
+          "tier",
           "conversation_id",
           "user_message_id",
           "message_id",
@@ -250,6 +254,9 @@
           "status": {
             "$ref": "#/components/schemas/AssistantToolConfirmationStatus"
           },
+          "tier": {
+            "$ref": "#/components/schemas/AssistantConfirmationTier"
+          },
           "tool": {
             "type": "string"
           },
@@ -265,9 +272,18 @@
           "tool",
           "arguments",
           "json_schema",
-          "preview_token"
+          "preview_token",
+          "tier"
         ],
         "type": "object"
+      },
+      "AssistantConfirmationTier": {
+        "description": "How a client renders a tool confirmation. The protocol is the same for both:\na preview bound to a `preview_token`, a decision that re-checks the preview and\nthe confirmation ID as the idempotency key. `compact` suits a new spec version\nor a decision, with a one-tap confirmation; `full` is for runs, batches,\nreruns and settings changes.",
+        "enum": [
+          "full",
+          "compact"
+        ],
+        "type": "string"
       },
       "AssistantConversationDetailResponse": {
         "properties": {
@@ -398,8 +414,37 @@
         ],
         "type": "object"
       },
+      "AssistantMessageAttachment": {
+        "description": "An upload the user attached to a message. The assistant is told its ID and\nmedia type, never its pixels, and may name the ID only in a tool argument.",
+        "properties": {
+          "byte_size": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "media_type": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id",
+          "media_type",
+          "byte_size"
+        ],
+        "type": "object"
+      },
       "AssistantMessageResponse": {
         "properties": {
+          "attachments": {
+            "description": "Uploads the user attached to a user message, in the order given. Omitted when none.",
+            "items": {
+              "$ref": "#/components/schemas/AssistantMessageAttachment"
+            },
+            "type": "array"
+          },
           "content": {
             "$ref": "#/components/schemas/AssistantChatMessage"
           },
@@ -552,6 +597,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "confirmation_tier": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AssistantConfirmationTier",
+                "description": "The rendering tier of the confirmation this record belongs to."
+              }
             ]
           },
           "conversation_id": {
@@ -3721,6 +3777,14 @@
       "SendAssistantMessageRequest": {
         "additionalProperties": false,
         "properties": {
+          "attachments": {
+            "description": "Upload IDs the user attaches to this message: at most 8, each an existing\nupload and none repeated. The message persists them. The assistant is told\ntheir IDs and media types, never their pixels, and tools may use only\nuploads attached in this conversation.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "content": {
             "items": {
               "$ref": "#/components/schemas/AssistantChatContent"
@@ -6637,7 +6701,7 @@
     },
     "/api/v1/assistant/conversations/{id}/messages": {
       "post": {
-        "description": "Append a user message and stream the assistant turn over SSE. A pending tool confirmation returns 409 until it is confirmed, edited or rejected. Image content is standard base64 PNG, JPEG or WebP with a 20 MiB decoded limit. Event names: message_started, delta, tool_call, tool_result, confirmation_required, awaiting_confirmation, done, error. Non-confirmation tools run after schema validation; confirmation tools pause without invocation. The terminal event contains the exact status and persisted assistant message ID when persistence succeeded; awaiting_confirmation is not success.",
+        "description": "Append a user message and stream the assistant turn over SSE. A pending tool confirmation returns 409 until it is confirmed, edited or rejected. Image content is standard base64 PNG, JPEG or WebP with a 20 MiB decoded limit. attachments lists existing upload IDs (at most 8, none repeated; 400 otherwise) that the user attaches: the message persists them, the assistant is told their IDs and media types but never their pixels, and a tool argument may name only an upload attached in this conversation (a tool call with another upload is refused before any preview and nothing is written). Event names: message_started, delta, tool_call, tool_result, confirmation_required, awaiting_confirmation, done, error. Non-confirmation tools run after schema validation; confirmation tools pause without invocation. The terminal event contains the exact status and persisted assistant message ID when persistence succeeded; awaiting_confirmation is not success.",
         "operationId": "assistant_conversations_send_message",
         "parameters": [
           {

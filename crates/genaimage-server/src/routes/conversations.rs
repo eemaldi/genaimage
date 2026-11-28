@@ -19,7 +19,7 @@ use genaimage_core::{
         AssistantConfirmationDecision, AssistantConversation, AssistantConversationListQuery,
         AssistantMessage, AssistantMessageRole, AssistantMessageStatus, AssistantStream,
     },
-    ChatContent, ChatDelta, ChatMessage, HarnessError, LlmRoleBinding, ToolCall,
+    ChatContent, ChatDelta, ChatMessage, ConfirmationTier, HarnessError, LlmRoleBinding, ToolCall,
 };
 
 use crate::{AppState, Problem};
@@ -147,7 +147,7 @@ pub(super) async fn get(
     post, path = "/assistant/conversations/{id}/messages",
     operation_id = "assistant_conversations_send_message",
     tag = "assistant",
-    description = "Append a user message and stream the assistant turn over SSE. A pending tool confirmation returns 409 until it is confirmed, edited or rejected. Image content is standard base64 PNG, JPEG or WebP with a 20 MiB decoded limit. Event names: message_started, delta, tool_call, tool_result, confirmation_required, awaiting_confirmation, done, error. Non-confirmation tools run after schema validation; confirmation tools pause without invocation. The terminal event contains the exact status and persisted assistant message ID when persistence succeeded; awaiting_confirmation is not success.",
+    description = "Append a user message and stream the assistant turn over SSE. A pending tool confirmation returns 409 until it is confirmed, edited or rejected. Image content is standard base64 PNG, JPEG or WebP with a 20 MiB decoded limit. attachments lists existing upload IDs (at most 8, none repeated; 400 otherwise) that the user attaches: the message persists them, the assistant is told their IDs and media types but never their pixels, and a tool argument may name only an upload attached in this conversation (a tool call with another upload is refused before any preview and nothing is written). Event names: message_started, delta, tool_call, tool_result, confirmation_required, awaiting_confirmation, done, error. Non-confirmation tools run after schema validation; confirmation tools pause without invocation. The terminal event contains the exact status and persisted assistant message ID when persistence succeeded; awaiting_confirmation is not success.",
     params(("id" = String, Path, description = "Conversation ID")),
     request_body = api::SendAssistantMessageRequest,
     responses(
@@ -182,12 +182,13 @@ pub(super) async fn send_message(
     })?;
     let assistant = state
         .conversation_service()
-        .send_message_with_binding(
+        .send_message_with_binding_and_attachments(
             &id,
             body.content
                 .into_iter()
                 .map(content_from_api)
                 .collect::<Result<Vec<_>, _>>()?,
+            &body.attachments,
             binding,
         )
         .await
@@ -500,6 +501,7 @@ fn sse_response(
                     json_schema,
                     preview,
                     preview_token,
+                    tier,
                 })) => {
                     let event = Event::default()
                         .event("confirmation_required")
@@ -513,6 +515,7 @@ fn sse_response(
                             json_schema,
                             preview,
                             preview_token,
+                            tier: tier_response(tier),
                         })
                         .expect("serialisable assistant SSE event");
                     Some((Ok::<_, Infallible>(event), Some(assistant)))
@@ -551,6 +554,7 @@ fn sse_response(
                                 .event("awaiting_confirmation")
                                 .json_data(api::AssistantAwaitingConfirmationEvent {
                                     confirmation_id: confirmation.id,
+                                    tier: tier_response(confirmation.tier),
                                     conversation_id,
                                     user_message_id,
                                     message_id: terminal.id,
@@ -791,11 +795,27 @@ fn message_response(value: AssistantMessage) -> api::AssistantMessageResponse {
         seq: value.seq,
         role: role_response(value.role),
         content: message_from_core(value.content),
+        attachments: value
+            .attachments
+            .into_iter()
+            .map(|attachment| api::AssistantMessageAttachment {
+                upload_id: attachment.upload_id,
+                media_type: attachment.media_type,
+                byte_size: attachment.byte_size,
+            })
+            .collect(),
         model: value.model,
         status: status_response(value.status),
         error: value.error,
         tool_call_id: value.tool_call_id,
         created_at: value.created_at,
+    }
+}
+
+fn tier_response(value: ConfirmationTier) -> api::AssistantConfirmationTier {
+    match value {
+        ConfirmationTier::Full => api::AssistantConfirmationTier::Full,
+        ConfirmationTier::Compact => api::AssistantConfirmationTier::Compact,
     }
 }
 
@@ -911,6 +931,7 @@ fn tool_audit_response(
         conversation_id: value.conversation_id,
         confirmation_id: value.confirmation_id,
         confirmation_status: value.confirmation_status,
+        confirmation_tier: value.confirmation_tier.map(tier_response),
         tool_call_id: value.tool_call_id,
         tool: value.tool,
         proposed_arguments: value.proposed_arguments,

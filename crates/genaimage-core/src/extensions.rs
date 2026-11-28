@@ -90,6 +90,8 @@ pub enum ChatDelta {
         json_schema: Value,
         preview: Option<Value>,
         preview_token: String,
+        /// How the client renders the confirmation; the protocol is the same.
+        tier: ConfirmationTier,
     },
 }
 
@@ -116,6 +118,39 @@ pub trait LlmProvider: Send + Sync {
     async fn list_models(&self) -> Result<Vec<LlmModel>>;
 }
 
+/// How a client renders a confirmation. The protocol never differs: both tiers
+/// pause the call, bind the decision to the `preview_token` of a deterministic,
+/// side-effect-free preview and use the confirmation ID as the idempotency key.
+/// `Compact` is for edits that append a new version or record a decision, so a
+/// client may offer one tap, with an undo where the operation has one. Runs,
+/// batches, reruns and settings changes are `Full`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmationTier {
+    #[default]
+    Full,
+    Compact,
+}
+
+impl ConfirmationTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Compact => "compact",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Result<Self> {
+        match value {
+            "full" => Ok(Self::Full),
+            "compact" => Ok(Self::Compact),
+            _ => Err(HarnessError::Database(format!(
+                "unknown assistant confirmation tier '{value}'"
+            ))),
+        }
+    }
+}
+
 /// The tool runtime validates arguments against the schema and obtains any
 /// required user confirmation before invoking the tool. `requires_confirmation`
 /// is metadata, not enforcement. An assistant must never submit a run without
@@ -124,12 +159,25 @@ pub trait LlmProvider: Send + Sync {
 /// payload can show values resolved from presets, defaults and inherited inputs.
 /// The runtime supplies the invocation context after approval; tools must treat
 /// `confirmation_id` as an idempotency key for confirmed operations.
+///
+/// `confirmation_tier` only selects how a client renders the pause of a tool
+/// whose `requires_confirmation` is true; it never relaxes the protocol.
+/// `referenced_uploads` names every upload the arguments use. The runtime
+/// refuses, before any preview or invocation, an upload that the user did not
+/// attach to a message of the same conversation, because the assistant never
+/// chooses image inputs.
 #[async_trait]
 pub trait AssistantTool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn json_schema(&self) -> Value;
     fn requires_confirmation(&self) -> bool;
+    fn confirmation_tier(&self) -> ConfirmationTier {
+        ConfirmationTier::Full
+    }
+    async fn referenced_uploads(&self, _arguments: &Value) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
     async fn preview(&self, _arguments: &Value) -> Result<Option<Value>> {
         Ok(None)
     }

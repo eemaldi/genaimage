@@ -552,6 +552,7 @@ async fn list_annotations_labels_vision_reviews_as_model_opinion() {
             &conversation.id,
             &SendAssistantMessageRequest {
                 content: vec![AssistantChatContent::Text("review".into())],
+                ..Default::default()
             },
         )
         .await
@@ -612,6 +613,7 @@ async fn a_chat_only_conversation_reads_checkpoints_workflow_and_character() {
                 &conversation.id,
                 &SendAssistantMessageRequest {
                     content: vec![AssistantChatContent::Text(name.into())],
+                    ..Default::default()
                 },
             )
             .await

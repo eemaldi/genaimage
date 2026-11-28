@@ -1739,6 +1739,7 @@ fn models_response(supports_tools: bool) -> Value {
 fn message(text: &str) -> SendAssistantMessageRequest {
     SendAssistantMessageRequest {
         content: vec![AssistantChatContent::Text(text.into())],
+        ..Default::default()
     }
 }
 

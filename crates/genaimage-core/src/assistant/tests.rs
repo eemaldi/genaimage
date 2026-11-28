@@ -1413,3 +1413,675 @@ async fn conversation_service_rejects_unsupported_app_state_tool_schemas() {
             if reason.contains("app_tool") && reason.contains("unsupported keyword 'format'")
     ));
 }
+
+#[derive(Clone)]
+struct TierTool {
+    name: &'static str,
+    tier: crate::ConfirmationTier,
+    confirmation: bool,
+    calls: FakeToolCalls,
+}
+
+#[async_trait]
+impl crate::AssistantTool for TierTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn description(&self) -> &str {
+        "tiered test tool"
+    }
+    fn json_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {"upload_id": {"type": "string"}, "value": {"type": "integer"}},
+            "required": [],
+            "additionalProperties": false
+        })
+    }
+    fn requires_confirmation(&self) -> bool {
+        self.confirmation
+    }
+    fn confirmation_tier(&self) -> crate::ConfirmationTier {
+        self.tier
+    }
+    async fn referenced_uploads(&self, arguments: &serde_json::Value) -> Result<Vec<String>> {
+        Ok(arguments["upload_id"]
+            .as_str()
+            .map(str::to_owned)
+            .into_iter()
+            .collect())
+    }
+    async fn preview(&self, arguments: &serde_json::Value) -> Result<Option<serde_json::Value>> {
+        Ok(Some(serde_json::json!({"echo": arguments})))
+    }
+    async fn invoke(
+        &self,
+        context: crate::ToolContext,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        self.calls.lock().unwrap().push((context, arguments));
+        Ok(serde_json::json!({"written": true}))
+    }
+}
+
+fn tier_tool(
+    name: &'static str,
+    tier: crate::ConfirmationTier,
+    confirmation: bool,
+) -> (Arc<dyn crate::AssistantTool>, FakeToolCalls) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    (
+        Arc::new(TierTool {
+            name,
+            tier,
+            confirmation,
+            calls: calls.clone(),
+        }),
+        calls,
+    )
+}
+
+async fn publish_upload(service: &ConversationService, marker: u8) -> String {
+    let store = service.uploads.clone().expect("the fixture has uploads");
+    let mut staged = store.stage("sketch.png").await.unwrap();
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend([marker; 16]);
+    staged.write_chunk(&bytes).await.unwrap();
+    staged.publish().await.unwrap().upload_id
+}
+
+async fn upload_fixture(
+    scripts: Vec<Vec<ChatDelta>>,
+    tools: Vec<Arc<dyn crate::AssistantTool>>,
+) -> (TempDir, ConversationService, Arc<ScriptedLlm>) {
+    let (root, service, llm) = runtime_fixture(scripts, tools).await;
+    let uploads = crate::uploads::UploadStore::new(&root.path().join("uploads"), 1024 * 1024);
+    (root, service.with_uploads(uploads), llm)
+}
+
+fn confirmation_event(events: &[ChatDelta]) -> (String, String, crate::ConfirmationTier) {
+    events
+        .iter()
+        .find_map(|event| match event {
+            ChatDelta::ConfirmationRequired {
+                confirmation_id,
+                preview_token,
+                tier,
+                ..
+            } => Some((confirmation_id.clone(), preview_token.clone(), *tier)),
+            _ => None,
+        })
+        .expect("a confirmation was requested")
+}
+
+#[tokio::test]
+async fn the_tier_reaches_the_event_the_pending_record_and_the_audit_after_a_reload() {
+    use crate::assistant::AssistantToolConfirmationStatus as Status;
+    use crate::ConfirmationTier::{Compact, Full};
+
+    let (compact, compact_calls) = tier_tool("compact", Compact, true);
+    let (full, _) = tier_tool("full", Full, true);
+    let (root, service, _) = runtime_fixture(
+        vec![
+            vec![tool_call("c1", "compact", serde_json::json!({"value": 1}))],
+            vec![tool_call("f1", "full", serde_json::json!({"value": 2}))],
+        ],
+        vec![compact, full],
+    )
+    .await;
+    let compact_conversation = service.create_conversation("Compact".into()).await.unwrap();
+    let events = collect(
+        service
+            .send_message(&compact_conversation.id, user("edit"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (confirmation_id, preview_token, tier) = confirmation_event(&events);
+    assert_eq!(tier, Compact);
+    let full_conversation = service.create_conversation("Full".into()).await.unwrap();
+    let events = collect(
+        service
+            .send_message(&full_conversation.id, user("run"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(confirmation_event(&events).2, Full);
+
+    // A reload is a new service over the same database.
+    let reloaded_store = ConversationStore::open(&root.path().join("state.sqlite3"))
+        .await
+        .unwrap();
+    let reloaded = ConversationService::unbound(
+        reloaded_store,
+        PromptTemplates::new(root.path().join("data")),
+    );
+    let pending = reloaded
+        .pending_confirmation(&compact_conversation.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (pending.id.as_str(), pending.tier, pending.status),
+        (confirmation_id.as_str(), Compact, Status::Pending)
+    );
+    let audit = reloaded
+        .list_tool_audit(&compact_conversation.id, None)
+        .await
+        .unwrap();
+    assert!(audit
+        .iter()
+        .all(|row| row.confirmation_tier == Some(Compact)));
+    assert!(compact_calls.lock().unwrap().is_empty());
+
+    collect(
+        service
+            .decide_confirmation(
+                &compact_conversation.id,
+                &confirmation_id,
+                crate::assistant::AssistantConfirmationDecision::Confirm { preview_token },
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    let audit = reloaded
+        .list_tool_audit(&compact_conversation.id, None)
+        .await
+        .unwrap();
+    assert!(audit.iter().any(
+        |row| row.confirmation_status.as_deref() == Some("succeeded")
+            && row.confirmation_tier == Some(Compact)
+    ));
+    let calls = compact_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].0.confirmation_id.as_deref(),
+        Some(confirmation_id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_compact_confirmation_rejects_a_stale_token_and_a_second_decision() {
+    use crate::assistant::AssistantConfirmationDecision as Decision;
+
+    let (tool, calls) = tier_tool("compact", crate::ConfirmationTier::Compact, true);
+    let (_root, service, _) = runtime_fixture(
+        vec![
+            vec![tool_call("c1", "compact", serde_json::json!({"value": 1}))],
+            vec![ChatDelta::Text("done".into())],
+        ],
+        vec![tool],
+    )
+    .await;
+    let conversation = service.create_conversation("Compact".into()).await.unwrap();
+    let events = collect(
+        service
+            .send_message(&conversation.id, user("edit"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (id, token, _) = confirmation_event(&events);
+
+    let stale = service
+        .decide_confirmation(
+            &conversation.id,
+            &id,
+            Decision::Confirm {
+                preview_token: "0".repeat(64),
+            },
+        )
+        .await
+        .err()
+        .expect("a stale token is refused");
+    assert!(matches!(
+        stale,
+        HarnessError::ToolConfirmationPreviewMismatch { .. }
+    ));
+    let edited = service
+        .decide_confirmation(
+            &conversation.id,
+            &id,
+            Decision::Edit {
+                arguments: serde_json::json!({"value": 2}),
+                preview_token: token.clone(),
+            },
+        )
+        .await
+        .err()
+        .expect("a token for other arguments is refused");
+    assert!(matches!(
+        edited,
+        HarnessError::ToolConfirmationPreviewMismatch { .. }
+    ));
+    assert!(calls.lock().unwrap().is_empty(), "nothing was written");
+    assert!(service
+        .pending_confirmation(&conversation.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    collect(
+        service
+            .decide_confirmation(
+                &conversation.id,
+                &id,
+                Decision::Confirm {
+                    preview_token: token.clone(),
+                },
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    let again = service
+        .decide_confirmation(
+            &conversation.id,
+            &id,
+            Decision::Confirm {
+                preview_token: token,
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(again, HarnessError::ToolConfirmationConflict(_)));
+    assert_eq!(calls.lock().unwrap().len(), 1, "one invocation");
+}
+
+#[tokio::test]
+async fn an_interrupted_compact_invocation_settles_as_outcome_unknown_and_is_not_repeated() {
+    let (tool, calls) = tier_tool("compact", crate::ConfirmationTier::Compact, true);
+    let (_root, service, _) = runtime_fixture(
+        vec![vec![tool_call(
+            "c1",
+            "compact",
+            serde_json::json!({"value": 1}),
+        )]],
+        vec![tool],
+    )
+    .await;
+    let conversation = service.create_conversation("Crash".into()).await.unwrap();
+    let events = collect(
+        service
+            .send_message(&conversation.id, user("edit"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (id, token, tier) = confirmation_event(&events);
+    assert_eq!(tier, crate::ConfirmationTier::Compact);
+    service
+        .test_claim_confirmation(&conversation.id, &id)
+        .await
+        .unwrap();
+    let detail = service
+        .get_conversation(&conversation.id, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        &detail.messages.last().unwrap().content,
+        crate::ChatMessage::Tool { result, .. }
+            if result["ok"] == false && result["error"].as_str().unwrap().contains("Outcome unknown")
+    ));
+    let audit = service
+        .list_tool_audit(&conversation.id, None)
+        .await
+        .unwrap();
+    assert!(audit.iter().any(|row| row.decision == "outcome_unknown"
+        && row.confirmation_tier == Some(crate::ConfirmationTier::Compact)));
+    let retry = service
+        .decide_confirmation(
+            &conversation.id,
+            &id,
+            crate::assistant::AssistantConfirmationDecision::Confirm {
+                preview_token: token,
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(retry, HarnessError::ToolConfirmationConflict(_)));
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn attachments_are_persisted_and_described_to_the_model_without_their_pixels() {
+    let (_root, service, llm) = upload_fixture(
+        vec![
+            vec![ChatDelta::Text("seen".into())],
+            vec![ChatDelta::Text("again".into())],
+        ],
+        Vec::new(),
+    )
+    .await;
+    let upload = publish_upload(&service, 1).await;
+    let conversation = service.create_conversation("Attach".into()).await.unwrap();
+    collect(
+        service
+            .send_message_with_attachments(
+                &conversation.id,
+                user("my sketch"),
+                std::slice::from_ref(&upload),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    let detail = service
+        .get_conversation(&conversation.id, None)
+        .await
+        .unwrap();
+    let message = &detail.messages[0];
+    assert_eq!(message.attachments.len(), 1);
+    assert_eq!(message.attachments[0].upload_id, upload);
+    assert_eq!(message.attachments[0].media_type, "image/png");
+    assert_eq!(message.attachments[0].byte_size, 24);
+    assert!(
+        matches!(&message.content, crate::ChatMessage::User(content) if content.len() == 1),
+        "the stored content is exactly what the user wrote"
+    );
+
+    collect(
+        service
+            .send_message(&conversation.id, user("and now?"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    for request in llm.requests.lock().unwrap().iter() {
+        let first = request
+            .messages
+            .iter()
+            .find_map(|message| match message {
+                crate::ChatMessage::User(content) => Some(content),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            first
+                .iter()
+                .all(|part| matches!(part, ChatContent::Text(_))),
+            "no image bytes reach the text role"
+        );
+        let note = first
+            .iter()
+            .filter_map(|part| match part {
+                ChatContent::Text(text) => Some(text.as_str()),
+                ChatContent::Image { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(note.contains(&upload) && note.contains("image/png") && note.contains("24 bytes"));
+        assert!(note.contains("never invent, guess or choose"));
+    }
+}
+
+#[tokio::test]
+async fn attachments_must_exist_be_distinct_and_bounded() {
+    let (_root, service, _) = upload_fixture(Vec::new(), Vec::new()).await;
+    let conversation = service.create_conversation("Bad".into()).await.unwrap();
+    let upload = publish_upload(&service, 2).await;
+    let attempt = |ids: Vec<String>| {
+        let service = service.clone();
+        let id = conversation.id.clone();
+        async move {
+            service
+                .send_message_with_attachments(&id, user("hi"), &ids)
+                .await
+                .err()
+                .expect("refused")
+                .to_string()
+        }
+    };
+    assert!(attempt(vec![format!("sha256:{}", "0".repeat(64))])
+        .await
+        .contains("not an existing upload"));
+    assert!(attempt(vec!["../../etc/passwd".into()])
+        .await
+        .contains("not an existing upload"));
+    assert!(attempt(vec![upload.clone(), upload.clone()])
+        .await
+        .contains("more than once"));
+    assert!(attempt(vec![upload.clone(); 9]).await.contains("at most 8"));
+    let detail = service
+        .get_conversation(&conversation.id, None)
+        .await
+        .unwrap();
+    assert!(
+        detail.messages.is_empty(),
+        "a refused message writes nothing"
+    );
+}
+
+fn script(llm: &ScriptedLlm, deltas: Vec<ChatDelta>) {
+    llm.scripts.lock().unwrap().push_back(deltas);
+}
+
+#[tokio::test]
+async fn a_tool_may_name_only_an_upload_attached_in_this_conversation() {
+    use crate::ConfirmationTier::Compact;
+
+    let (tool, calls) = tier_tool("attach", Compact, true);
+    let (auto, auto_calls) = tier_tool("auto", Compact, false);
+    let (_root, service, llm) = upload_fixture(Vec::new(), vec![tool, auto]).await;
+    let mine = publish_upload(&service, 3).await;
+    let theirs = publish_upload(&service, 4).await;
+
+    // Never attached anywhere: refused before a preview, with no card.
+    script(
+        &llm,
+        vec![tool_call(
+            "a1",
+            "attach",
+            serde_json::json!({"upload_id": theirs}),
+        )],
+    );
+    script(&llm, vec![ChatDelta::Text("noted".into())]);
+    let conversation = service.create_conversation("Own".into()).await.unwrap();
+    collect(
+        service
+            .send_message_with_attachments(
+                &conversation.id,
+                user("attach it"),
+                std::slice::from_ref(&mine),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(service
+        .pending_confirmation(&conversation.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(calls.lock().unwrap().is_empty());
+    let detail = service
+        .get_conversation(&conversation.id, None)
+        .await
+        .unwrap();
+    let refusal = detail
+        .messages
+        .iter()
+        .find_map(|message| match &message.content {
+            crate::ChatMessage::Tool { result, .. } => Some(result.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(refusal["ok"], false);
+    let error = refusal["error"].as_str().unwrap();
+    assert!(
+        error.contains("not attached by the user in this conversation"),
+        "{error}"
+    );
+    assert!(error.contains("nothing was done"));
+    let audit = service
+        .list_tool_audit(&conversation.id, None)
+        .await
+        .unwrap();
+    assert!(audit
+        .iter()
+        .any(|row| row.validation_outcome == "invalid" && row.tool == "attach"));
+
+    // Attached in another conversation is not attached here.
+    let other = service.create_conversation("Other".into()).await.unwrap();
+    script(&llm, vec![ChatDelta::Text("ok".into())]);
+    collect(
+        service
+            .send_message_with_attachments(&other.id, user("here"), std::slice::from_ref(&theirs))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let third = service.create_conversation("Third".into()).await.unwrap();
+    script(
+        &llm,
+        vec![tool_call(
+            "a2",
+            "attach",
+            serde_json::json!({"upload_id": theirs}),
+        )],
+    );
+    script(&llm, vec![ChatDelta::Text("noted".into())]);
+    collect(
+        service
+            .send_message(&third.id, user("use the other conversation's image"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(service
+        .pending_confirmation(&third.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(calls.lock().unwrap().is_empty());
+
+    // An automatic tool is held to the same rule.
+    script(
+        &llm,
+        vec![tool_call(
+            "a3",
+            "auto",
+            serde_json::json!({"upload_id": theirs}),
+        )],
+    );
+    script(&llm, vec![ChatDelta::Text("noted".into())]);
+    collect(
+        service
+            .send_message(&third.id, user("run it"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(auto_calls.lock().unwrap().is_empty());
+
+    // Where the user did attach it, the same call goes ahead.
+    script(
+        &llm,
+        vec![tool_call(
+            "a4",
+            "auto",
+            serde_json::json!({"upload_id": theirs}),
+        )],
+    );
+    script(&llm, vec![ChatDelta::Text("done".into())]);
+    collect(
+        service
+            .send_message(&other.id, user("run it"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(auto_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_attached_upload_is_accepted_and_an_edit_cannot_swap_in_another_one() {
+    use crate::{assistant::AssistantConfirmationDecision as Decision, ConfirmationTier::Compact};
+
+    let (tool, calls) = tier_tool("attach", Compact, true);
+    let (_root, service, llm) = upload_fixture(
+        vec![vec![tool_call(
+            "a1",
+            "attach",
+            serde_json::json!({"upload_id": "PLACEHOLDER"}),
+        )]],
+        vec![tool],
+    )
+    .await;
+    let attached = publish_upload(&service, 4).await;
+    let other = publish_upload(&service, 5).await;
+    llm.scripts.lock().unwrap().clear();
+    llm.scripts.lock().unwrap().push_back(vec![tool_call(
+        "a1",
+        "attach",
+        serde_json::json!({"upload_id": attached}),
+    )]);
+    llm.scripts
+        .lock()
+        .unwrap()
+        .push_back(vec![ChatDelta::Text("done".into())]);
+    let conversation = service.create_conversation("Mine".into()).await.unwrap();
+    let events = collect(
+        service
+            .send_message_with_attachments(
+                &conversation.id,
+                user("my sketch"),
+                std::slice::from_ref(&attached),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (id, token, tier) = confirmation_event(&events);
+    assert_eq!(tier, Compact);
+    let preview = service
+        .preview_confirmation(
+            &conversation.id,
+            &id,
+            serde_json::json!({"upload_id": other}),
+        )
+        .await
+        .expect_err("an edit to another upload is refused before a preview");
+    assert!(
+        matches!(preview, HarnessError::InvalidToolArguments(_)),
+        "{preview:?}"
+    );
+    let edit = service
+        .decide_confirmation(
+            &conversation.id,
+            &id,
+            Decision::Edit {
+                arguments: serde_json::json!({"upload_id": other}),
+                preview_token: token.clone(),
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(edit, HarnessError::InvalidToolArguments(_)));
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(service
+        .pending_confirmation(&conversation.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    collect(
+        service
+            .decide_confirmation(
+                &conversation.id,
+                &id,
+                Decision::Confirm {
+                    preview_token: token,
+                },
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}

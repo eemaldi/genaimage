@@ -1,11 +1,14 @@
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{persistence::RunRepository, ChatContent, ChatMessage, HarnessError, Result, ToolCall};
+use crate::{
+    persistence::RunRepository, ChatContent, ChatMessage, ConfirmationTier, HarnessError, Result,
+    ToolCall,
+};
 
 const DEFAULT_PAGE_LIMIT: usize = 50;
 const MAX_PAGE_LIMIT: usize = 100;
@@ -85,6 +88,15 @@ pub struct AssistantConversation {
     pub system_prompt: String,
 }
 
+/// An upload the user attached to a message. The assistant is told about it and
+/// may name its ID in a tool argument; it never chooses an image itself.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AssistantAttachment {
+    pub upload_id: String,
+    pub media_type: String,
+    pub byte_size: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AssistantMessage {
     pub id: String,
@@ -92,6 +104,8 @@ pub struct AssistantMessage {
     pub seq: i64,
     pub role: AssistantMessageRole,
     pub content: ChatMessage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AssistantAttachment>,
     pub model: Option<String>,
     pub status: AssistantMessageStatus,
     pub error: Option<String>,
@@ -146,6 +160,7 @@ pub struct AssistantToolConfirmation {
     pub source_message_id: String,
     pub user_message_id: String,
     pub model_step: u32,
+    pub tier: ConfirmationTier,
     pub status: AssistantToolConfirmationStatus,
     pub decision: Option<String>,
     pub effective_arguments: Option<serde_json::Value>,
@@ -164,6 +179,7 @@ pub struct NewAssistantConfirmation {
     pub source_message_id: String,
     pub user_message_id: String,
     pub model_step: u32,
+    pub tier: ConfirmationTier,
 }
 
 #[derive(Clone, Debug)]
@@ -198,6 +214,7 @@ pub struct AssistantToolAuditRecord {
     pub conversation_id: String,
     pub confirmation_id: Option<String>,
     pub confirmation_status: Option<String>,
+    pub confirmation_tier: Option<ConfirmationTier>,
     pub tool_call_id: String,
     pub tool: String,
     pub proposed_arguments: serde_json::Value,
@@ -227,6 +244,7 @@ pub struct NewAssistantConversation {
 pub struct NewAssistantMessage {
     pub role: AssistantMessageRole,
     pub content: ChatMessage,
+    pub attachments: Vec<AssistantAttachment>,
     pub model: Option<String>,
     pub status: AssistantMessageStatus,
     pub error: Option<String>,
@@ -238,10 +256,21 @@ impl NewAssistantMessage {
         Self {
             role: AssistantMessageRole::User,
             content: ChatMessage::User(content),
+            attachments: Vec::new(),
             model: None,
             status: AssistantMessageStatus::Complete,
             error: None,
             tool_call_id: None,
+        }
+    }
+
+    pub fn user_with_attachments(
+        content: Vec<ChatContent>,
+        attachments: Vec<AssistantAttachment>,
+    ) -> Self {
+        Self {
+            attachments,
+            ..Self::user(content)
         }
     }
 
@@ -252,6 +281,7 @@ impl NewAssistantMessage {
                 call_id: call_id.clone(),
                 result,
             },
+            attachments: Vec::new(),
             model: None,
             status: AssistantMessageStatus::Complete,
             error: None,
@@ -269,6 +299,7 @@ impl NewAssistantMessage {
         Self {
             role: AssistantMessageRole::Assistant,
             content: ChatMessage::Assistant { text, tool_calls },
+            attachments: Vec::new(),
             model: Some(model),
             status,
             error,
@@ -379,6 +410,30 @@ impl ConversationStore {
         let id = conversation_id.to_owned();
         self.call(move |repository| append_message(&repository, &id, message))
             .await
+    }
+
+    /// The IDs of every upload the user attached to a message of this conversation.
+    pub async fn attached_upload_ids(&self, conversation_id: &str) -> Result<BTreeSet<String>> {
+        let id = conversation_id.to_owned();
+        self.call(move |repository| {
+            repository.guarded_read(|connection| {
+                load_conversation(connection, &id)?;
+                let mut statement = connection.prepare(
+                    "SELECT attachments_json FROM assistant_messages
+                     WHERE conversation_id = ?1 AND role = 'user' AND attachments_json IS NOT NULL",
+                )?;
+                let rows = statement
+                    .query_map([&id], |row| row.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let mut attached = BTreeSet::new();
+                for json in rows {
+                    let attachments: Vec<AssistantAttachment> = serde_json::from_str(&json)?;
+                    attached.extend(attachments.into_iter().map(|a| a.upload_id));
+                }
+                Ok(attached)
+            })
+        })
+        .await
     }
 
     pub async fn pending_confirmation(
@@ -533,7 +588,7 @@ fn pending_confirmation(
             .query_row(
                 "SELECT id, conversation_id, tool_call_id, tool_name, proposed_arguments_json,
                         json_schema, source_message_id, user_message_id, model_step, status, decision,
-                        effective_arguments_json, decision_reason, created_at, decided_at
+                        effective_arguments_json, decision_reason, created_at, decided_at, tier
                  FROM assistant_tool_confirmations
                  WHERE conversation_id = ?1 AND status = 'pending'
                  ORDER BY created_at ASC, id ASC LIMIT 1",
@@ -556,8 +611,8 @@ fn create_confirmation(
         connection.execute(
             "INSERT INTO assistant_tool_confirmations (
                 id, conversation_id, tool_call_id, tool_name, proposed_arguments_json,
-                json_schema, source_message_id, user_message_id, model_step, status, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10)",
+                json_schema, source_message_id, user_message_id, model_step, status, created_at, tier
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, ?11)",
             params![
                 id,
                 new.conversation_id,
@@ -569,6 +624,7 @@ fn create_confirmation(
                 new.user_message_id,
                 new.model_step,
                 now,
+                new.tier.as_str(),
             ],
         )?;
         let marked = connection.execute(
@@ -925,7 +981,9 @@ fn list_tool_audit(
                     (SELECT status FROM assistant_tool_confirmations c
                      WHERE c.id = assistant_tool_call_audit.confirmation_id) AS confirmation_status,
                     effective_arguments_json, decided_by, invocation_ok, invocation_result_json,
-                    invocation_error, created_at, decided_at, invoked_at
+                    invocation_error, created_at, decided_at, invoked_at,
+                    (SELECT tier FROM assistant_tool_confirmations c
+                     WHERE c.id = assistant_tool_call_audit.confirmation_id) AS confirmation_tier
              FROM assistant_tool_call_audit WHERE conversation_id = ?1
              ORDER BY id DESC LIMIT ?2",
         )?;
@@ -951,7 +1009,7 @@ fn load_confirmation(
         .query_row(
             "SELECT id, conversation_id, tool_call_id, tool_name, proposed_arguments_json,
                 json_schema, source_message_id, user_message_id, model_step, status, decision,
-                effective_arguments_json, decision_reason, created_at, decided_at
+                effective_arguments_json, decision_reason, created_at, decided_at, tier
          FROM assistant_tool_confirmations WHERE id = ?1 AND conversation_id = ?2",
             params![confirmation_id, conversation_id],
             map_confirmation,
@@ -982,6 +1040,8 @@ fn map_confirmation(row: &Row<'_>) -> rusqlite::Result<AssistantToolConfirmation
         decision_reason: row.get(12)?,
         created_at: parse_time(row, 13)?,
         decided_at: parse_time_optional(row, 14)?,
+        tier: ConfirmationTier::parse(&row.get::<_, String>(15)?)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
     })
 }
 
@@ -991,6 +1051,11 @@ fn map_tool_audit(row: &Row<'_>) -> rusqlite::Result<AssistantToolAuditRecord> {
         conversation_id: row.get(1)?,
         confirmation_id: row.get(2)?,
         confirmation_status: row.get(9)?,
+        confirmation_tier: row
+            .get::<_, Option<String>>(18)?
+            .map(|tier| ConfirmationTier::parse(&tier))
+            .transpose()
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
         tool_call_id: row.get(3)?,
         tool: row.get(4)?,
         proposed_arguments: parse_json(row, 5)?,
@@ -1138,11 +1203,11 @@ fn get(
         let conversation = load_conversation(connection, conversation_id)?;
         let mut statement = connection.prepare(
             "SELECT id, conversation_id, seq, role, content_json, model,
-                    status, error, tool_call_id, created_at
+                    status, error, tool_call_id, created_at, attachments_json
              FROM (
                  SELECT id, conversation_id, seq, role, content_json, model,
                     COALESCE((SELECT status FROM assistant_message_terminal_states WHERE message_id = assistant_messages.id), status) AS status, error,
-                        tool_call_id, created_at
+                        tool_call_id, created_at, attachments_json
                  FROM assistant_messages
                  WHERE conversation_id = ?1
                  ORDER BY seq DESC
@@ -1175,6 +1240,9 @@ fn append_message(
     let id = Uuid::new_v4().to_string();
     let now = timestamp();
     let content_json = serde_json::to_string(&message.content)?;
+    let attachments_json = (!message.attachments.is_empty())
+        .then(|| serde_json::to_string(&message.attachments))
+        .transpose()?;
     repository.guarded(|connection| {
         let exists: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM assistant_conversations WHERE id = ?1)",
@@ -1194,8 +1262,8 @@ fn append_message(
         connection.execute(
             "INSERT INTO assistant_messages (
                 id, conversation_id, seq, role, content_json, model, status, error,
-                tool_call_id, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                tool_call_id, created_at, attachments_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id,
                 conversation_id,
@@ -1207,6 +1275,7 @@ fn append_message(
                 message.error,
                 message.tool_call_id,
                 now,
+                attachments_json,
             ],
         )?;
         connection.execute(
@@ -1230,6 +1299,11 @@ fn validate_message(message: &NewAssistantMessage) -> Result<()> {
     if !matches {
         return Err(HarnessError::InvalidConversationRequest(
             "Message role and content do not match.".into(),
+        ));
+    }
+    if !message.attachments.is_empty() && message.role != AssistantMessageRole::User {
+        return Err(HarnessError::InvalidConversationRequest(
+            "Only a user message can carry attachments.".into(),
         ));
     }
     if message.status == AssistantMessageStatus::Failed && message.error.is_none() {
@@ -1263,7 +1337,7 @@ fn load_message(connection: &rusqlite::Connection, message_id: &str) -> Result<A
         .query_row(
             "SELECT id, conversation_id, seq, role, content_json, model,
                     COALESCE((SELECT status FROM assistant_message_terminal_states WHERE message_id = assistant_messages.id), status) AS status, error,
-                tool_call_id, created_at
+                tool_call_id, created_at, attachments_json
          FROM assistant_messages WHERE id = ?1",
             [message_id],
             map_message,
@@ -1302,6 +1376,11 @@ fn map_message(row: &Row<'_>) -> rusqlite::Result<AssistantMessage> {
         error: row.get(7)?,
         tool_call_id: row.get(8)?,
         created_at: parse_time(row, 9)?,
+        attachments: parse_json_optional(row, 10)?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?
+            .unwrap_or_default(),
     })
 }
 
