@@ -53,6 +53,7 @@ fn client(api: &ApiHarness) -> Client {
 fn text_request(text: &str) -> SendAssistantMessageRequest {
     SendAssistantMessageRequest {
         content: vec![AssistantChatContent::Text(text.to_owned())],
+        ..Default::default()
     }
 }
 
@@ -245,6 +246,7 @@ async fn the_role_request_check_rejects_unsupported_images_before_provider_call(
                     "image/png",
                     b"\x89PNG\r\n\x1a\nfixture",
                 )],
+                ..Default::default()
             },
         )
         .await
@@ -444,6 +446,7 @@ async fn base64_images_are_decoded_for_llm_and_encoded_in_conversation_history()
             &conversation.id,
             &SendAssistantMessageRequest {
                 content: vec![AssistantChatContent::image("image/png", image)],
+                ..Default::default()
             },
         )
         .await
@@ -502,6 +505,7 @@ async fn assistant_images_reject_invalid_types_and_oversized_decoded_bytes() {
                     media_type: "image/png".into(),
                     data: base64::engine::general_purpose::STANDARD.encode(b"not an image"),
                 }],
+                ..Default::default()
             },
         )
         .await;
@@ -521,6 +525,7 @@ async fn assistant_images_reject_invalid_types_and_oversized_decoded_bytes() {
                     media_type: "image/png".into(),
                     data: base64::engine::general_purpose::STANDARD.encode(oversized),
                 }],
+                ..Default::default()
             },
         )
         .await;

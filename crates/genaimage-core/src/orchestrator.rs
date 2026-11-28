@@ -487,6 +487,7 @@ impl Harness {
             provider,
             model,
         )
+        .map(|service| service.with_uploads(self.uploads()))
     }
 
     /// Visits the user root, then every pack's declared manifests. A pack

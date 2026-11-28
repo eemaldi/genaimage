@@ -18,20 +18,23 @@ use uuid::Uuid;
 use super::store::NewAssistantToolSettlement;
 
 use crate::{
+    uploads::{upload_digest, UploadStore},
     AssistantTool, ChatContent, ChatDelta, ChatMessage, ChatRequest, HarnessError, LlmProvider,
     LlmRoleBinding, Result, ToolCall, ToolContext, ToolDefinition,
 };
 
 use super::{
-    AssistantConversation, AssistantConversationDetail, AssistantConversationListQuery,
-    AssistantConversationPage, AssistantMessage, AssistantMessageStatus, AssistantToolConfirmation,
-    AssistantToolConfirmationStatus, ConversationStore, NewAssistantConfirmation,
-    NewAssistantConversation, NewAssistantMessage, NewAssistantToolAudit, PromptTemplates,
-    SYSTEM_PROMPT_TEMPLATE,
+    AssistantAttachment, AssistantConversation, AssistantConversationDetail,
+    AssistantConversationListQuery, AssistantConversationPage, AssistantMessage,
+    AssistantMessageStatus, AssistantToolConfirmation, AssistantToolConfirmationStatus,
+    ConversationStore, NewAssistantConfirmation, NewAssistantConversation, NewAssistantMessage,
+    NewAssistantToolAudit, PromptTemplates, SYSTEM_PROMPT_TEMPLATE,
 };
 
 const STREAM_CHANNEL_CAPACITY: usize = 32;
 pub const DEFAULT_MAX_TOOL_STEPS: u32 = 8;
+/// The most uploads a user may attach to one message.
+pub const MAX_MESSAGE_ATTACHMENTS: usize = 8;
 
 type GenerationResult = std::result::Result<AssistantMessage, String>;
 
@@ -133,6 +136,7 @@ pub struct ConversationService {
     provider: Option<Arc<dyn LlmProvider>>,
     model: Option<String>,
     tools: Arc<BTreeMap<String, Arc<dyn AssistantTool>>>,
+    pub(super) uploads: Option<UploadStore>,
     max_tool_steps: u32,
     in_flight: Arc<Mutex<HashMap<String, InFlight>>>,
     #[cfg(test)]
@@ -160,6 +164,7 @@ impl ConversationService {
             provider: Some(provider),
             model: Some(model),
             tools: Arc::new(BTreeMap::new()),
+            uploads: None,
             max_tool_steps: DEFAULT_MAX_TOOL_STEPS,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
@@ -176,6 +181,7 @@ impl ConversationService {
             provider: None,
             model: None,
             tools: Arc::new(BTreeMap::new()),
+            uploads: None,
             max_tool_steps: DEFAULT_MAX_TOOL_STEPS,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
@@ -208,6 +214,13 @@ impl ConversationService {
         }
         self.tools = Arc::new(registered);
         Ok(self)
+    }
+
+    /// Lets users attach uploads to messages. Without an upload store a message
+    /// that carries attachments is refused.
+    pub fn with_uploads(mut self, uploads: UploadStore) -> Self {
+        self.uploads = Some(uploads);
+        self
     }
 
     pub fn with_max_tool_steps(mut self, max_tool_steps: u32) -> Result<Self> {
@@ -316,6 +329,7 @@ impl ConversationService {
                 confirmation.tool
             ))
         })?;
+        ensure_attached_uploads(self, conversation_id, tool, &arguments).await?;
         match confirmation_preview(Arc::clone(tool), &confirmation.id, &arguments).await {
             Ok(preview) => Ok(preview),
             Err(error) => Err(HarnessError::ToolConfirmationPreviewMismatch {
@@ -325,10 +339,7 @@ impl ConversationService {
                     "issues": [{"field": "preview", "reason": error.to_string()}]
                 })),
                 preview_token: None,
-                conflict: matches!(
-                    error,
-                    HarnessError::WorkflowChanged | HarnessError::CheckpointProfileChanged
-                ),
+                conflict: is_state_conflict(&error),
             }),
         }
     }
@@ -338,13 +349,26 @@ impl ConversationService {
         conversation_id: &str,
         content: Vec<ChatContent>,
     ) -> Result<AssistantStream> {
+        self.send_message_with_attachments(conversation_id, content, &[])
+            .await
+    }
+
+    /// Sends a user message that carries uploads the user attached. Each ID must
+    /// name an existing upload; the message persists them, and the model is told
+    /// their IDs and media types, never their pixels.
+    pub async fn send_message_with_attachments(
+        &self,
+        conversation_id: &str,
+        content: Vec<ChatContent>,
+        attachments: &[String],
+    ) -> Result<AssistantStream> {
         let provider = self.provider.clone().ok_or_else(|| {
             HarnessError::AssistantNotConfigured("no text provider is selected".into())
         })?;
         let model = self.model.clone().ok_or_else(|| {
             HarnessError::AssistantNotConfigured("no text model is selected".into())
         })?;
-        self.send_message_with(conversation_id, content, provider, model, None)
+        self.send_message_with(conversation_id, content, attachments, provider, model, None)
             .await
     }
 
@@ -354,9 +378,21 @@ impl ConversationService {
         content: Vec<ChatContent>,
         binding: LlmRoleBinding,
     ) -> Result<AssistantStream> {
+        self.send_message_with_binding_and_attachments(conversation_id, content, &[], binding)
+            .await
+    }
+
+    pub async fn send_message_with_binding_and_attachments(
+        &self,
+        conversation_id: &str,
+        content: Vec<ChatContent>,
+        attachments: &[String],
+        binding: LlmRoleBinding,
+    ) -> Result<AssistantStream> {
         self.send_message_with(
             conversation_id,
             content,
+            attachments,
             binding.provider(),
             binding.model().to_owned(),
             Some(binding),
@@ -368,6 +404,7 @@ impl ConversationService {
         &self,
         conversation_id: &str,
         content: Vec<ChatContent>,
+        attachments: &[String],
         provider: Arc<dyn LlmProvider>,
         model: String,
         binding: Option<LlmRoleBinding>,
@@ -377,6 +414,7 @@ impl ConversationService {
                 "User message content must not be empty.".into(),
             ));
         }
+        let attachments = self.resolve_attachments(attachments).await?;
         let service = self.clone();
         let id = conversation_id.to_owned();
         let (sender, receiver) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
@@ -387,6 +425,7 @@ impl ConversationService {
                 service,
                 id,
                 content,
+                attachments,
                 GenerationBinding {
                     provider,
                     model,
@@ -408,6 +447,51 @@ impl ConversationService {
             user_message_id,
             finished: finished_rx,
         })
+    }
+
+    async fn resolve_attachments(&self, ids: &[String]) -> Result<Vec<AssistantAttachment>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if ids.len() > MAX_MESSAGE_ATTACHMENTS {
+            return Err(HarnessError::InvalidConversationRequest(format!(
+                "A message can carry at most {MAX_MESSAGE_ATTACHMENTS} attachments; it names {}.",
+                ids.len()
+            )));
+        }
+        let Some(uploads) = &self.uploads else {
+            return Err(HarnessError::InvalidConversationRequest(
+                "This assistant has no upload store, so messages cannot carry attachments.".into(),
+            ));
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut attachments = Vec::with_capacity(ids.len());
+        for id in ids {
+            if !seen.insert(id.as_str()) {
+                return Err(HarnessError::InvalidConversationRequest(format!(
+                    "Attachment '{}' is listed more than once.",
+                    shown_id(id)
+                )));
+            }
+            let metadata = uploads.metadata(id).await?.ok_or_else(|| {
+                HarnessError::InvalidConversationRequest(format!(
+                    "Attachment '{}' is not an existing upload. Upload the image with the uploads API and attach the upload_id it returns.",
+                    shown_id(id)
+                ))
+            })?;
+            uploads.verify(&metadata).await.map_err(|error| {
+                HarnessError::InvalidConversationRequest(format!(
+                    "Attachment '{}' cannot be read from the upload store ({error}); nothing was stored. Upload the image again and attach the new upload_id.",
+                    shown_id(id)
+                ))
+            })?;
+            attachments.push(AssistantAttachment {
+                upload_id: metadata.upload_id,
+                media_type: metadata.media_type,
+                byte_size: metadata.byte_size,
+            });
+        }
+        Ok(attachments)
     }
 
     pub async fn decide_confirmation(
@@ -610,6 +694,7 @@ async fn supervise_generation(
     service: ConversationService,
     conversation_id: String,
     content: Vec<ChatContent>,
+    attachments: Vec<AssistantAttachment>,
     binding: GenerationBinding,
     sender: mpsc::Sender<Result<ChatDelta>>,
     started: oneshot::Sender<Result<String>>,
@@ -663,7 +748,12 @@ async fn supervise_generation(
     }
 
     let mut request = request_from_conversation(&service, conversation, &binding.model);
-    request.messages.push(ChatMessage::User(content.clone()));
+    request
+        .messages
+        .push(ChatMessage::User(with_attachment_note(
+            content.clone(),
+            &attachments,
+        )));
     if let Some(role) = &binding.role {
         if let Err(error) = role.check_request(&request) {
             fail_setup(&finished_tx, &mut started, error);
@@ -693,7 +783,10 @@ async fn supervise_generation(
 
     let user_message = match service
         .store
-        .append_message(&conversation_id, NewAssistantMessage::user(content))
+        .append_message(
+            &conversation_id,
+            NewAssistantMessage::user_with_attachments(content, attachments),
+        )
         .await
     {
         Ok(message) => message,
@@ -1012,17 +1105,145 @@ fn request_from_conversation(
 ) -> ChatRequest {
     let mut messages = Vec::with_capacity(conversation.messages.len() + 1);
     messages.push(ChatMessage::System(conversation.conversation.system_prompt));
-    messages.extend(
-        conversation
-            .messages
-            .into_iter()
-            .map(|message| message.content),
-    );
+    messages.extend(conversation.messages.into_iter().map(|message| {
+        if message.attachments.is_empty() {
+            message.content
+        } else {
+            match message.content {
+                ChatMessage::User(content) => {
+                    ChatMessage::User(with_attachment_note(content, &message.attachments))
+                }
+                other => other,
+            }
+        }
+    }));
     ChatRequest {
         model: model.to_owned(),
         messages,
         tools: tool_definitions(&service.tools),
     }
+}
+
+/// Tells the model which uploads the user attached, never their pixels. The note
+/// is built from the persisted attachment records, so it is the same on every turn.
+fn with_attachment_note(
+    mut content: Vec<ChatContent>,
+    attachments: &[AssistantAttachment],
+) -> Vec<ChatContent> {
+    if attachments.is_empty() {
+        return content;
+    }
+    let mut note = String::from(
+        "The user attached these uploads to this message. You cannot see their pixels. You may name their upload_id in a tool argument that takes an image; never invent, guess or choose an upload ID yourself.",
+    );
+    for attachment in attachments {
+        note.push_str(&format!(
+            "\n- upload_id {} ({}, {} bytes)",
+            attachment.upload_id, attachment.media_type, attachment.byte_size
+        ));
+    }
+    content.push(ChatContent::Text(note));
+    content
+}
+
+/// Shortens a model- or client-supplied ID for an error message.
+fn shown_id(id: &str) -> String {
+    let mut shown: String = id.chars().take(80).collect();
+    if shown.len() < id.len() {
+        shown.push('…');
+    }
+    shown
+}
+
+/// Every string in the arguments, at any depth, that is spelled like an upload
+/// ID. The spelling alone does not make an upload: a checkpoint profile
+/// revision has the same `sha256:<64 hex>` grammar. `uploads_to_enforce`
+/// resolves each candidate against the upload store.
+fn collect_upload_ids(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => {
+            if upload_digest(text).is_some() {
+                found.push(text.clone());
+            }
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_upload_ids(item, found)),
+        Value::Object(entries) => {
+            for (key, item) in entries {
+                if upload_digest(key).is_some() {
+                    found.push(key.clone());
+                }
+                collect_upload_ids(item, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The uploads a tool call must have had attached: what the tool declares, plus
+/// every string in the arguments that resolves to a stored upload, so a tool
+/// that forgot to declare one still fails closed. A candidate the store reports
+/// as absent is not an upload (a profile revision, a digest quoted in a
+/// description) and is ignored; the paths that consume an upload refuse an
+/// unknown ID themselves. A candidate the store cannot read is enforced, and
+/// without an upload store every candidate is, because nothing can be resolved.
+async fn uploads_to_enforce(
+    service: &ConversationService,
+    tool: &Arc<dyn AssistantTool>,
+    arguments: &Value,
+) -> Result<Vec<String>> {
+    let mut enforced = tool.referenced_uploads(arguments).await?;
+    let mut candidates = Vec::new();
+    collect_upload_ids(arguments, &mut candidates);
+    candidates.sort();
+    candidates.dedup();
+    for candidate in candidates {
+        let is_upload = match &service.uploads {
+            None => true,
+            Some(store) => !matches!(store.metadata(&candidate).await, Ok(None)),
+        };
+        if is_upload {
+            enforced.push(candidate);
+        }
+    }
+    Ok(enforced)
+}
+
+/// A tool argument may name only an upload the user attached in this
+/// conversation, whether the tool declares it or not.
+async fn ensure_attached_uploads(
+    service: &ConversationService,
+    conversation_id: &str,
+    tool: &Arc<dyn AssistantTool>,
+    arguments: &Value,
+) -> Result<()> {
+    let referenced = uploads_to_enforce(service, tool, arguments).await?;
+    if referenced.is_empty() {
+        return Ok(());
+    }
+    let attached = service.store.attached_upload_ids(conversation_id).await?;
+    match referenced.iter().find(|id| !attached.contains(*id)) {
+        None => Ok(()),
+        Some(id) => Err(HarnessError::InvalidToolArguments(format!(
+            "upload '{}' was not attached by the user in this conversation; nothing was done. Only an upload the user attached to a message here can be used, and the assistant never chooses image inputs. Ask the user to attach the image.",
+            shown_id(id)
+        ))),
+    }
+}
+
+/// A preview that failed because the state it describes moved on, not because
+/// the arguments are wrong. A character conflict is raised only by the compact
+/// character tools, for a state their card assumed: an output already decided,
+/// a reference already attached or removed, a decision that changed.
+fn is_state_conflict(error: &HarnessError) -> bool {
+    matches!(
+        error,
+        HarnessError::WorkflowChanged
+            | HarnessError::CheckpointProfileChanged
+            | HarnessError::CharacterSpecConflict { .. }
+            | HarnessError::CharacterConflict(_)
+    )
 }
 
 fn tool_definitions(tools: &BTreeMap<String, Arc<dyn AssistantTool>>) -> Vec<ToolDefinition> {
@@ -1283,7 +1504,31 @@ async fn process_tool_calls(
                 .push(tool_message(call, &ToolOutcome::Err(error)));
             continue;
         }
+        if let Err(error) =
+            ensure_attached_uploads(service, conversation_id, tool, &call.arguments).await
+        {
+            let error = error.to_string();
+            service
+                .store
+                .append_tool_audit(invalid_audit(conversation_id, call, error.clone()))
+                .await?;
+            append_tool_outcome(
+                service,
+                &sender,
+                &cancellation,
+                conversation_id,
+                &call.id,
+                &call.name,
+                &ToolOutcome::Err(error.clone()),
+            )
+            .await?;
+            request
+                .messages
+                .push(tool_message(call, &ToolOutcome::Err(error)));
+            continue;
+        }
         if tool.requires_confirmation() {
+            let tier = tool.confirmation_tier();
             let preview = match tool.preview(&call.arguments).await {
                 Ok(preview) => preview,
                 Err(error) => {
@@ -1319,6 +1564,7 @@ async fn process_tool_calls(
                     source_message_id: source.id.clone(),
                     user_message_id: user_message_id.to_owned(),
                     model_step,
+                    tier,
                 })
                 .await?;
             let terminal = service.store.get_message(&source.id).await?;
@@ -1334,6 +1580,7 @@ async fn process_tool_calls(
                     json_schema: tool.json_schema(),
                     preview_token: preview_token(&confirmation.id, &call.arguments, &preview),
                     preview,
+                    tier,
                 }),
             )
             .await;
@@ -1469,6 +1716,7 @@ fn confirmation_context(
         source_message_id: String::new(),
         user_message_id: String::new(),
         model_step: 0,
+        tier: crate::ConfirmationTier::Full,
         status: AssistantToolConfirmationStatus::Pending,
         decision: None,
         effective_arguments: None,
@@ -1513,6 +1761,7 @@ async fn verify_confirmation_preview(
             confirmation.tool
         ))
     })?;
+    ensure_attached_uploads(service, &confirmation.conversation_id, tool, arguments).await?;
     match confirmation_preview(Arc::clone(tool), &confirmation.id, arguments).await {
         Ok(current) if current.preview_token == supplied_token => Ok(current),
         Ok(current) => Err(HarnessError::ToolConfirmationPreviewMismatch {
@@ -1528,10 +1777,7 @@ async fn verify_confirmation_preview(
                 "issues": [{"field": "preview", "reason": error.to_string()}]
             })),
             preview_token: None,
-            conflict: matches!(
-                error,
-                HarnessError::WorkflowChanged | HarnessError::CheckpointProfileChanged
-            ),
+            conflict: is_state_conflict(&error),
         }),
     }
 }

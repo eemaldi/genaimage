@@ -114,6 +114,80 @@ cargo run -p genaimage-server --no-default-features --example openapi
 python3 scripts/generate_portal_types.py
 ```
 
+## Assistant confirmations and attachments
+
+`POST /api/v1/assistant/conversations/{id}/messages` accepts
+`{"content": [...], "attachments": ["sha256:..."]}`. `attachments` is optional:
+at most 8 upload IDs, each an existing upload (from `POST /uploads`) and none
+repeated. Anything else returns 400 and stores nothing. The message persists the
+attachments, and a message in the conversation detail lists them as
+`attachments: [{"upload_id", "media_type", "byte_size"}]` (omitted when empty).
+Each attachment must also still read back from the upload store with its
+recorded size, SHA-256 and media type (detected from its first bytes); a
+corrupt, mislabelled or missing image is a 400 and stores nothing. The assistant is told each ID and media type, never the pixels, and a
+tool call may name an upload only if the user attached it in this conversation.
+The runtime enforces that for every tool, declared or not: any string in the
+arguments, at any depth, that is spelled as an upload ID (`sha256:` and 64
+lowercase hex digits) and resolves to a stored upload must be an upload the user
+attached here. The spelling alone is not enough, because a checkpoint profile
+revision (`checkpoint_profile_revision`) has the same grammar: a candidate the
+upload store reports as absent is not an upload and is ignored, a candidate the
+store cannot read is enforced, and a service without an upload store enforces
+every candidate. A call that
+names any other upload is answered to the model as a tool error
+(`... was not attached by the user in this conversation; nothing was done ...`)
+before any preview, with no confirmation and no write. The same check refuses
+replacement arguments whose upload was not attached: the preview endpoint
+returns 422 and a decision returns 422, leaving the confirmation pending.
+
+Every confirmation has a `tier`, `"full"` or `"compact"`. The protocol does not
+differ. The server always sends the tier; the contract marks it optional in the two
+events so that an existing client that never read it keeps compiling, and a
+client that finds it absent renders `full`. The `confirmation_required` event carries `tier` beside `preview` and
+`preview_token`; the `awaiting_confirmation` event carries `tier` and the
+`confirmation_id`; and each tool-call audit record that belongs to a
+confirmation carries `confirmation_tier` and `confirmation_status`, which is how
+a reloaded page learns that a pending card is compact. Runs and other tools that
+spend compute or change settings are `full`. `create_character`,
+`update_character_spec`, `decide_output`, `attach_reference` and
+`remove_reference` are `compact`. A decision with a stale or missing
+`preview_token` is refused and writes nothing: 422 when the arguments no longer
+validate, and 409 (with the new preview and token) when the state the card
+assumed has moved on: the workflow changed, the character has a newer spec
+version, an output was decided already, a reference was attached or removed
+already, or the decision being undone changed. A stale card is therefore never a
+422. A confirmation is decided once (409 afterwards). The confirmation ID is
+the idempotency key of the character write.
+
+`update_character_spec` previews `diff` against the version it is `based_on`:
+`summary` and `style_notes` as `{before, after}` or `null`, and `elements`,
+`palette` and `views` each as `added`, `removed`, `changed` (elements and
+palette) and `reordered`; when `reordered` is true the section also has
+`order_after`, the resulting ids (names for the palette, view names for views)
+in their new order, because a reorder has no added, removed or changed entry.
+The headline counts a reorder (`elements +0 -0 ~0 reordered`). A changed element is
+`{"id", "fields": [...], "before": {...}, "after": {...}}`, a changed palette
+entry the same with `name`. `decide_output` previews the `current_decision` it
+would replace or clear and the `resulting_state`. A `cleared` decision must
+carry `clears` (`approved` or `rejected`) and the `spec_version` of the decision
+it clears; any other kind or version is refused in the preview and again in the
+write, in the same transaction, and the error names the current decision and its
+version. A `clears` that is missing, or given with another decision, is an
+argument error. An output generated for another character is a 422
+`invalid-character-request` in the preview; the write keeps the REST mapping,
+409 `character-conflict`. (The plain `POST /characters/{id}/decisions` API
+still accepts a `cleared` decision against any version.) The tool results
+include `replayed`, true when a retried decision found its first write.
+
+Every compact preview carries `undoable`. It is `true` for an `approved` or
+`rejected` decision (undo it with `decide_output`, `cleared`, `clears` and the same
+spec version) and for `attach_reference` (undo it with `remove_reference` and the
+`reference_id` in the result). It is `false` for `create_character` and
+`update_character_spec`, which have no undo: a mistaken spec is corrected by
+proposing a new version, as the older ones stay. It is also `false` for a
+`cleared` decision and for `remove_reference`; re-decide or attach again to
+reverse them.
+
 ## Spec review
 
 `POST /api/v1/outputs/{id}/spec-review` with `{"character_id": "...", "spec_version": 1}`

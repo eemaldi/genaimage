@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 use super::{bounded_tool_result, load_workflow, proposal_error, run_id_schema, RunIdArguments};
 use crate::{
     checkpoint_profiles::LayeredBindings, workflow::ValueSource, AssistantTool, CharacterLink,
-    Harness, HarnessError, KeyedSubmission, LoadedWorkflow, Result, RunRecord, RunRequest,
-    RunStatus, ToolContext,
+    Harness, HarnessError, KeyedSubmission, LoadedWorkflow, ParameterKind, Result, RunRecord,
+    RunRequest, RunStatus, ToolContext,
 };
 
 pub(super) fn generation_tools(harness: &Arc<Harness>) -> Vec<Arc<dyn AssistantTool>> {
@@ -206,6 +206,53 @@ async fn character_summary(harness: &Harness, link: &CharacterLink) -> Result<Va
     }))
 }
 
+/// The uploads a run request names: the explicit values of its image parameters.
+/// The runtime refuses any that the user did not attach in this conversation
+/// before a preview or an invocation, so the assistant never chooses an image.
+/// Preset and workflow defaults come from the workflow, not the assistant, and
+/// the preview shows them as inherited values. A request that names no workflow
+/// the harness can load has nothing to check; its own validation reports that.
+fn run_upload_references(harness: &Harness, arguments: &Value) -> Result<Vec<String>> {
+    let (Some(workflow_id), Some(parameters)) = (
+        arguments.get("workflow_id").and_then(Value::as_str),
+        arguments.get("parameters").and_then(Value::as_object),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let revision = arguments.get("workflow_revision").and_then(Value::as_str);
+    let Ok(Some(workflow)) = harness
+        .load_api_workflow(workflow_id, revision)
+        .or_else(|_| harness.load_api_workflow(workflow_id, None))
+    else {
+        return Ok(Vec::new());
+    };
+    workflow
+        .manifest
+        .parameters
+        .iter()
+        .filter(|(_, definition)| definition.kind == ParameterKind::ImageUpload)
+        .filter_map(|(name, _)| parameters.get(name).map(|value| (name, value)))
+        .map(|(name, value)| match value {
+            Value::String(id) => Ok(id.clone()),
+            other => Err(HarnessError::InvalidToolArguments(format!(
+                "parameter '{name}' is an image upload and must be the upload_id string of an image the user attached; it is {}. Nothing was done.",
+                json_kind(other)
+            ))),
+        })
+        .collect()
+}
+
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
 struct ProposeRunTool(Arc<Harness>);
 
 #[async_trait]
@@ -224,6 +271,10 @@ impl AssistantTool for ProposeRunTool {
 
     fn requires_confirmation(&self) -> bool {
         false
+    }
+
+    async fn referenced_uploads(&self, arguments: &Value) -> Result<Vec<String>> {
+        run_upload_references(&self.0, arguments)
     }
 
     async fn invoke(&self, _context: ToolContext, arguments: Value) -> Result<Value> {
@@ -252,6 +303,10 @@ impl AssistantTool for SubmitRunTool {
 
     fn requires_confirmation(&self) -> bool {
         true
+    }
+
+    async fn referenced_uploads(&self, arguments: &Value) -> Result<Vec<String>> {
+        run_upload_references(&self.0, arguments)
     }
 
     async fn preview(&self, arguments: &Value) -> Result<Option<Value>> {

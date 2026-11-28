@@ -153,6 +153,9 @@ pub struct AssistantMessageResponse {
     pub seq: i64,
     pub role: AssistantMessageRole,
     pub content: AssistantChatMessage,
+    /// Uploads the user attached to a user message, in the order given. Omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AssistantMessageAttachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub status: AssistantMessageStatus,
@@ -161,6 +164,15 @@ pub struct AssistantMessageResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+/// An upload the user attached to a message. The assistant is told its ID and
+/// media type, never its pixels, and may name the ID only in a tool argument.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct AssistantMessageAttachment {
+    pub upload_id: String,
+    pub media_type: String,
+    pub byte_size: u64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -213,10 +225,30 @@ pub struct AssistantToolCall {
     pub arguments: serde_json::Value,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendAssistantMessageRequest {
     pub content: Vec<AssistantChatContent>,
+    /// Upload IDs the user attaches to this message: at most 8, each an existing
+    /// upload and none repeated. The message persists them. The assistant is told
+    /// their IDs and media types, never their pixels, and tools may use only
+    /// uploads attached in this conversation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(max_items = 8)]
+    pub attachments: Vec<String>,
+}
+
+/// How a client renders a tool confirmation. The protocol is the same for both:
+/// a preview bound to a `preview_token`, a decision that re-checks the preview and
+/// the confirmation ID as the idempotency key. `compact` suits a new spec version
+/// or a decision, with a one-tap confirmation; `full` is for runs, batches,
+/// reruns and settings changes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistantConfirmationTier {
+    #[default]
+    Full,
+    Compact,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -272,6 +304,9 @@ pub struct AssistantToolAuditRecord {
     pub confirmation_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmation_status: Option<String>,
+    /// The rendering tier of the confirmation this record belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmation_tier: Option<AssistantConfirmationTier>,
     pub tool_call_id: String,
     pub tool: String,
     pub proposed_arguments: serde_json::Value,
@@ -355,11 +390,19 @@ pub struct AssistantConfirmationRequiredEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<serde_json::Value>,
     pub preview_token: String,
+    /// Always sent. A client that finds it absent renders the full tier.
+    #[serde(default)]
+    #[schema(required = false)]
+    pub tier: AssistantConfirmationTier,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct AssistantAwaitingConfirmationEvent {
     pub confirmation_id: String,
+    /// Always sent. A client that finds it absent renders the full tier.
+    #[serde(default)]
+    #[schema(required = false)]
+    pub tier: AssistantConfirmationTier,
     pub conversation_id: String,
     pub user_message_id: String,
     pub message_id: String,

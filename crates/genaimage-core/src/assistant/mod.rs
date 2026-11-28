@@ -17,11 +17,11 @@ pub use service::{
 };
 pub use spec_review::{SpecReview, SpecReviewItem, SpecVerdict};
 pub use store::{
-    AssistantConversation, AssistantConversationDetail, AssistantConversationListQuery,
-    AssistantConversationPage, AssistantMessage, AssistantMessageRole, AssistantMessageStatus,
-    AssistantToolAuditRecord, AssistantToolConfirmation, AssistantToolConfirmationStatus,
-    ConversationStore, NewAssistantConfirmation, NewAssistantConversation, NewAssistantMessage,
-    NewAssistantToolAudit,
+    AssistantAttachment, AssistantConversation, AssistantConversationDetail,
+    AssistantConversationListQuery, AssistantConversationPage, AssistantMessage,
+    AssistantMessageRole, AssistantMessageStatus, AssistantToolAuditRecord,
+    AssistantToolConfirmation, AssistantToolConfirmationStatus, ConversationStore,
+    NewAssistantConfirmation, NewAssistantConversation, NewAssistantMessage, NewAssistantToolAudit,
 };
 pub use vision::{OutputAnnotation, VisionReviewService};
 

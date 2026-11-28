@@ -16,8 +16,11 @@
     asRunProposal,
     CANCELLATION_REQUESTED,
     characterIsOutdated,
+    compactPreview,
+    compactSuccess,
     generateAction,
     invocationOutcome,
+    isCompactTool,
     runPins,
     sourceLabel,
     toolCopy,
@@ -81,10 +84,24 @@
   let previewStale = $state(false);
   let announcement = $state('');
 
-  const copy = $derived(toolCopy(confirmation.tool));
+  const copy = $derived(toolCopy(confirmation.tool, confirmation.arguments));
+  const compact = $derived(isCompactTool(confirmation.tool));
+  const compactTier = $derived(confirmation.tier === 'compact');
+  const compactView = $derived(
+    compact && preview !== undefined
+      ? compactPreview(confirmation.tool, preview)
+      : undefined,
+  );
+  const written = $derived(
+    compact
+      ? compactSuccess(confirmation.tool, invocationResult, preview)
+      : undefined,
+  );
   const isCancel = $derived(confirmation.tool === 'cancel_run');
   const cancel = $derived(isCancel ? asCancelPreview(preview) : undefined);
-  const proposal = $derived(isCancel ? undefined : asRunProposal(preview));
+  const proposal = $derived(
+    isCancel || compact ? undefined : asRunProposal(preview),
+  );
   const pins = $derived(runPins(preview));
   const outcome = $derived(invocationOutcome(invocationResult));
   const generated = $derived(proposal ? generateAction(proposal) : undefined);
@@ -401,12 +418,7 @@
         { signal: controller.signal },
       );
       status = 'invoking';
-      announcement =
-        body.decision === 'reject'
-          ? 'Rejecting…'
-          : isCancel
-            ? 'Requesting cancellation…'
-            : 'Submitting…';
+      announcement = body.decision === 'reject' ? 'Dismissing…' : copy.busy;
       await consume(stream);
       await syncPersistedState();
       editOpen = false;
@@ -416,9 +428,11 @@
         finalStatus === 'succeeded'
           ? isCancel
             ? CANCELLATION_REQUESTED
-            : outcome.inProgress
-              ? 'The submission is in progress and is not yet confirmed as queued.'
-              : 'The backend confirmed the submitted run.'
+            : compact
+              ? (written ?? 'The backend marked the invocation succeeded.')
+              : outcome.inProgress
+                ? 'The submission is in progress and is not yet confirmed as queued.'
+                : 'The backend confirmed the submitted run.'
           : finalStatus === 'rejected'
             ? 'The proposal was rejected.'
             : 'The server response was received.';
@@ -430,7 +444,9 @@
           ? 'Could not reject the proposal'
           : isCancel
             ? 'Could not request the cancellation'
-            : 'Could not submit the decision',
+            : compact
+              ? 'Could not send the decision'
+              : 'Could not submit the decision',
       );
       if (
         error instanceof ApiProblemError &&
@@ -511,6 +527,7 @@
 
 <section
   class:needs-attention={workflowChanged}
+  class:compact={compactTier}
   class="confirmation-card"
   aria-labelledby={`${uid}-title`}
 >
@@ -532,9 +549,22 @@
         {copy.pending}
       </p>
     {:else if status === 'invoking'}
-      <p role="status">
-        {isCancel ? 'Requesting cancellation…' : 'Submitting…'}
-      </p>
+      <p role="status">{copy.busy}</p>
+    {:else if status === 'succeeded' && compact}
+      {#if written}
+        <p class="success" role="status">{written}</p>
+      {:else}
+        <p role="status">
+          The backend marked the invocation succeeded, but the result does not
+          say what was written. Check the character before proposing it again.
+        </p>
+      {/if}
+      {#if compactView?.undoable}
+        <p class="note">
+          This can be undone: ask the assistant to propose the undo. It needs
+          its own confirmation.
+        </p>
+      {/if}
     {:else if status === 'succeeded' && isCancel}
       <p class="success" role="status">{CANCELLATION_REQUESTED}.</p>
       {#if outcome.status}
@@ -574,7 +604,8 @@
       </p>
     {:else if status === 'failed'}
       <p class="error-text" role="alert">
-        The invocation failed. {invocationError}
+        {copy.failed}
+        {invocationError}
       </p>
     {:else if status === 'outcome_unknown'}
       <p class="unknown" role="alert">{copy.unknown}</p>
@@ -585,7 +616,7 @@
       <p role="status">{copy.expired}</p>
     {/if}
 
-    {#if status === 'succeeded' && !isCancel && preview === undefined}
+    {#if status === 'succeeded' && !isCancel && !compact && preview === undefined}
       {#if outcome.status}
         <p class="note">
           Status reported with the result: <code>{outcome.status}</code>
@@ -676,6 +707,27 @@
           </dl>
         {/if}
       </div>
+    {:else if compactView}
+      {#if compactView.headline}<p class="headline">
+          {compactView.headline}
+        </p>{/if}
+      {#if compactView.rows.length}
+        <dl class="parameters">
+          {#each compactView.rows as row (row.label)}
+            <dt>{row.label}</dt>
+            <dd><code>{row.value}</code></dd>
+          {/each}
+        </dl>
+      {/if}
+      {#if compactView.undoable && pending}
+        <p class="note">
+          Undoable afterwards: ask the assistant to propose the undo.
+        </p>
+      {/if}
+      <details class="raw">
+        <summary>Full preview (raw)</summary>
+        <pre><code>{formatExactJson(preview)}</code></pre>
+      </details>
     {:else if preview !== undefined}
       <p class="label">Preview</p>
       <pre><code>{formatExactJson(preview)}</code></pre>
@@ -710,7 +762,7 @@
       <div class="actions">
         <Button disabled={busy} onclick={openEditor}>Edit</Button>
         <Button disabled={busy} onclick={() => (rejectOpen = true)}
-          >Reject</Button
+          >{copy.dismiss}</Button
         >
         <Button
           variant="primary"
@@ -728,7 +780,7 @@
 
 <Dialog
   bind:open={editOpen}
-  title="Edit proposed run arguments"
+  title={copy.editTitle}
   description="Preview the edit and review every effective value before confirming it."
 >
   <div class="editor" aria-busy={editorBusy}>
@@ -792,7 +844,9 @@
         aria-label="Edited effective values"
       >
         <p>
-          <strong>Edited preview.</strong> These values have not been submitted.
+          <strong>Edited preview.</strong> These values have not been {compact
+            ? 'written'
+            : 'submitted'}.
         </p>
         <pre><code>{formatExactJson(editPreview)}</code></pre>
       </section>
@@ -816,8 +870,8 @@
 
 <Dialog
   bind:open={rejectOpen}
-  title="Reject proposed run"
-  description="Rejecting leaves the confirmation decided and does not submit a run."
+  title={copy.rejectTitle}
+  description={copy.rejectNote}
 >
   <label class="editor-label" for={`${uid}-reject-reason`}
     >Reason (optional)</label
@@ -830,7 +884,9 @@
   ></textarea>
   <div class="actions">
     <Button onclick={() => (rejectOpen = false)}>Keep reviewing</Button>
-    <Button disabled={busy} onclick={reject}>Reject proposal</Button>
+    <Button disabled={busy} onclick={reject}
+      >{compact ? 'Dismiss proposal' : 'Reject proposal'}</Button
+    >
   </div>
 </Dialog>
 
@@ -841,6 +897,22 @@
     border: 1px solid var(--accent);
     border-radius: var(--radius-panel);
     overflow: hidden;
+  }
+  .compact {
+    gap: var(--space-1);
+    font-size: var(--text-small);
+  }
+  .compact header,
+  .compact .confirmation-body {
+    padding: var(--space-2);
+    gap: var(--space-2);
+  }
+  .headline {
+    font-weight: var(--weight-strong);
+  }
+  .raw summary {
+    cursor: pointer;
+    color: var(--muted);
   }
   .needs-attention {
     border-color: var(--danger);

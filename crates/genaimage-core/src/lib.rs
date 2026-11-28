@@ -39,8 +39,8 @@ pub use event::{
     ReceiveError, ResyncReason,
 };
 pub use extensions::{
-    AssistantTool, ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, EventSink,
-    ExtensionRegistry, LlmModel, LlmProvider, SinkNotification, ToolCall, ToolContext,
+    AssistantTool, ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, ConfirmationTier,
+    EventSink, ExtensionRegistry, LlmModel, LlmProvider, SinkNotification, ToolCall, ToolContext,
     ToolDefinition,
 };
 pub use image_backend::ImageBackend;

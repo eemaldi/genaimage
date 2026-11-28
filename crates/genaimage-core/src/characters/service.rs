@@ -449,18 +449,37 @@ impl CharacterService {
         request: NewDecision,
         key: Option<&IdempotencyKey>,
     ) -> Result<Written<OutputDecision>> {
+        self.record_decision_inner(character_id, request, None, key)
+            .await
+    }
+
+    /// `record_decision_written` for a caller that must undo exactly the decision
+    /// it showed: a `cleared` decision is refused unless the current decision is
+    /// `clears` against the request's spec version, checked in the same
+    /// transaction as the write.
+    pub async fn record_exact_decision_written(
+        &self,
+        character_id: &str,
+        request: NewDecision,
+        clears: Decision,
+        key: Option<&IdempotencyKey>,
+    ) -> Result<Written<OutputDecision>> {
+        self.record_decision_inner(character_id, request, Some(clears), key)
+            .await
+    }
+
+    async fn record_decision_inner(
+        &self,
+        character_id: &str,
+        request: NewDecision,
+        exact_undo: Option<Decision>,
+        key: Option<&IdempotencyKey>,
+    ) -> Result<Written<OutputDecision>> {
         validate_output_id(&request.output_id)?;
         validate_note("note", request.note.as_deref())?;
         let keyed = keyed(key, Operation::RecordDecision, Some(character_id), &request)?;
         self.repository()
-            .record_decision(
-                character_id.to_owned(),
-                request.output_id,
-                request.spec_version,
-                request.decision,
-                request.note,
-                keyed,
-            )
+            .record_decision(character_id.to_owned(), request, exact_undo, keyed)
             .await
     }
 

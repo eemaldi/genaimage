@@ -102,7 +102,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Append a user message and stream the assistant turn over SSE. A pending tool confirmation returns 409 until it is confirmed, edited or rejected. Image content is standard base64 PNG, JPEG or WebP with a 20 MiB decoded limit. Event names: message_started, delta, tool_call, tool_result, confirmation_required, awaiting_confirmation, done, error. Non-confirmation tools run after schema validation; confirmation tools pause without invocation. The terminal event contains the exact status and persisted assistant message ID when persistence succeeded; awaiting_confirmation is not success. */
+        /** @description Append a user message and stream the assistant turn over SSE. A pending tool confirmation returns 409 until it is confirmed, edited or rejected. Image content is standard base64 PNG, JPEG or WebP with a 20 MiB decoded limit. attachments lists existing upload IDs (at most 8, none repeated; 400 otherwise) that the user attaches: the message persists them, the assistant is told their IDs and media types but never their pixels, and a tool argument may name only an upload attached in this conversation (a tool call with another upload is refused before any preview and nothing is written). Event names: message_started, delta, tool_call, tool_result, confirmation_required, awaiting_confirmation, done, error. Non-confirmation tools run after schema validation; confirmation tools pause without invocation. The terminal event contains the exact status and persisted assistant message ID when persistence succeeded; awaiting_confirmation is not success. */
         post: operations["assistant_conversations_send_message"];
         delete?: never;
         options?: never;
@@ -1201,6 +1201,8 @@ export interface components {
             message_id: string;
             model: string;
             status: components["schemas"]["AssistantMessageStatus"];
+            /** @description Always sent. A client that finds it absent renders the full tier. */
+            tier?: components["schemas"]["AssistantConfirmationTier"];
             user_message_id: string;
         };
         AssistantChatContent: {
@@ -1250,9 +1252,20 @@ export interface components {
             preview?: unknown;
             preview_token: string;
             status: components["schemas"]["AssistantToolConfirmationStatus"];
+            /** @description Always sent. A client that finds it absent renders the full tier. */
+            tier?: components["schemas"]["AssistantConfirmationTier"];
             tool: string;
             tool_call_id: string;
         };
+        /**
+         * @description How a client renders a tool confirmation. The protocol is the same for both:
+         *     a preview bound to a `preview_token`, a decision that re-checks the preview and
+         *     the confirmation ID as the idempotency key. `compact` suits a new spec version
+         *     or a decision, with a one-tap confirmation; `full` is for runs, batches,
+         *     reruns and settings changes.
+         * @enum {string}
+         */
+        AssistantConfirmationTier: "full" | "compact";
         AssistantConversationDetailResponse: {
             /** Format: date-time */
             created_at: string;
@@ -1288,7 +1301,19 @@ export interface components {
             text: string;
             user_message_id: string;
         };
+        /**
+         * @description An upload the user attached to a message. The assistant is told its ID and
+         *     media type, never its pixels, and may name the ID only in a tool argument.
+         */
+        AssistantMessageAttachment: {
+            /** Format: int64 */
+            byte_size: number;
+            media_type: string;
+            upload_id: string;
+        };
         AssistantMessageResponse: {
+            /** @description Uploads the user attached to a user message, in the order given. Omitted when none. */
+            attachments?: components["schemas"]["AssistantMessageAttachment"][];
             content: components["schemas"]["AssistantChatMessage"];
             conversation_id: string;
             /** Format: date-time */
@@ -1327,6 +1352,7 @@ export interface components {
         AssistantToolAuditRecord: {
             confirmation_id?: string | null;
             confirmation_status?: string | null;
+            confirmation_tier?: null | components["schemas"]["AssistantConfirmationTier"];
             conversation_id: string;
             /** Format: date-time */
             created_at: string;
@@ -2251,6 +2277,13 @@ export interface components {
             values: unknown[];
         };
         SendAssistantMessageRequest: {
+            /**
+             * @description Upload IDs the user attaches to this message: at most 8, each an existing
+             *     upload and none repeated. The message persists them. The assistant is told
+             *     their IDs and media types, never their pixels, and tools may use only
+             *     uploads attached in this conversation.
+             */
+            attachments?: string[];
             content: components["schemas"]["AssistantChatContent"][];
         };
         Setting: components["schemas"]["SettingSource"] & {

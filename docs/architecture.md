@@ -333,6 +333,74 @@ remain available separately. The event and preview response carry the matching
 and arrays are explicitly marked as truncated, while numbers and identifiers
 are never shortened and are instead omitted with a note when necessary.
 
+### Confirmation tiers
+
+A tool that requires confirmation declares a tier, `full` (the default) or
+`compact` (`AssistantTool::confirmation_tier`, `ConfirmationTier`). The tier
+only says how a client renders the pause; the protocol is identical. Both tiers
+run a deterministic preview with no side effect, bind the decision to a
+`preview_token` over the confirmation ID, arguments and preview, re-run the
+preview on every confirm or edit (a stale token is refused and nothing is
+written), use the confirmation ID as the idempotency key, and settle an
+interrupted invocation as `outcome_unknown`, which is never re-invoked. The tier
+is stored with the confirmation (`assistant_tool_confirmations.tier`, migration
+17; earlier rows are `full`), and appears in the `confirmation_required` and
+`awaiting_confirmation` events and in the `confirmation_tier` of the tool-call
+audit record, so a reloaded page still renders a pending card in its tier.
+
+Runs, batches, reruns and settings changes stay `full`: the user reviews every
+submitted value. Spec edits, output decisions and reference changes are
+append-only, so they are `compact`, a one-tap confirmation that can show an
+undo: `create_character`, `update_character_spec` (a new version, never an
+overwrite), `decide_output` (`approved`, `rejected`, or `cleared` as the undo),
+`attach_reference` and `remove_reference` (soft). Only decisions and attached
+references can be undone, and each preview says so with `undoable`; a spec is
+never undone, because a mistaken version is corrected by a new one. An undo
+(`cleared`) must name the kind (`clears`) and the spec version of the decision
+it clears, which the preview and the write check in one transaction, so it
+cannot be recorded against another kind or version. Each passes the confirmation ID
+to the character service as its `IdempotencyKey`, so a retried decision replays
+the first write; its result says `replayed`, and the same key with another
+request is an `IdempotencyConflict`, never reported as success. Their previews
+check what the write would check (existing character, spec version, output and
+upload; a completed run; a current decision to clear) so that an impossible
+card is never shown. `update_character_spec` names `based_on`; when it is not
+the character's latest version the preview, the decision and the write all fail
+with `CharacterSpecConflict` naming the latest version, with nothing written
+and no rebase, and the decision API answers 409. A spec identical to the version
+it is based on is refused rather than written as a duplicate version.
+
+### Chat attachments
+
+A user message can carry `attachments`: up to eight IDs of existing uploads,
+none repeated, persisted with the message (`assistant_messages.attachments_json`)
+with their media type and size. The text model is told, as an added text part
+built on every turn from the persisted record, each upload ID, media type and
+size and that it cannot see them; image bytes are never sent to the text role,
+and there is no fallback to the vision role. The assistant never chooses an image
+input: a tool declares the uploads its arguments name
+(`AssistantTool::referenced_uploads`), and before any preview, invocation,
+replacement-argument preview or decision the runtime refuses an upload that the
+user did not attach to a message of the same conversation, with an actionable
+error (an upload attached in another conversation is refused too). Nothing is
+written and no confirmation card is created. `attach_reference` names its
+`upload_id`; `propose_run` and `submit_run` name the explicit values of the
+workflow's `image_upload` parameters (a non-string value is refused with a message
+that says so). A workflow default or preset value is pack or user configuration,
+not an assistant choice: it is accepted without an attachment, and the full card
+shows the image among the effective values, with its source where the preview
+labels one. The check lives in the runtime and fails closed: besides what a tool
+declares, any string in the arguments, at any depth, that is spelled as an upload
+ID and resolves to a stored upload must be an upload the user attached here, so
+a tool that forgets to declare an upload is still held to the rule. The scan
+resolves before it enforces, because a checkpoint profile revision shares the
+`sha256:<64 hex>` spelling: a candidate the store reports absent is ignored, one
+it cannot read is enforced, and without an upload store every candidate is. The declaration gives a clearer message, and
+a conformance test requires every built-in tool whose schema can carry an
+upload to declare it. A message attachment and an `attach_reference` upload must
+also verify against the upload store (size, SHA-256 and media type), so a corrupt image is
+refused before anything is stored.
+
 ### Live event stream
 
 `GET /api/v1/events` returns `text/event-stream` without compression, with
@@ -1164,9 +1232,10 @@ Characters are first-class records in SQLite (migration 15), owned by the core
 `characters` module (`CharacterService`, reached as `Harness::characters()`).
 They replace the retired `paths.characters` directory. The server API
 (`/api/v1/characters`, described in the [API reference](api.md#characters)) and
-the `character` field of `POST /runs` expose them. The assistant tools and the
-portal are not yet implemented; this section describes the core and persistence
-contract they build on.
+the `character` field of `POST /runs` expose them. The assistant's compact
+character tools are described under [confirmation tiers](#confirmation-tiers);
+the portal pages are not yet implemented, and this section describes the core
+and persistence contract they build on.
 
 - A character has an opaque server-generated ID, a bounded name and an
   append-only series of spec versions numbered 1, 2, and so on. A spec holds a
