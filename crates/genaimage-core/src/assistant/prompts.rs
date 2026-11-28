@@ -124,6 +124,7 @@ pub(super) const DEFAULT_HASH_HISTORY: &[(&str, &[&str])] = &[
             "bf8538285912c38d7abfcd61f3d36d7e40f63241d9f34d3b3e97247dd1030bc4",
             "45e30011b110a1f590566b7aaf2d298dd8ed76bf08eaa9c77d7ec45aefb9e804",
             "d0f875c4f5bba5feee1dddf6f40f2ec701f1da5208d9d9d422d5f9fe216620e7",
+            "af71265bd4048b3802ce7fba27ba476b2a8c5c5aaf9231450a177ff98309e696",
         ],
     ),
     (
