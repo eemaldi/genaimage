@@ -41,7 +41,7 @@ export function createFakeServer() {
   return {
     fetcher,
     calls,
-    on(method: string, url: string, route: Route | unknown | string) {
+    on(method: string, url: string, route: Route | object | string) {
       routes.set(
         `${method} ${url}`,
         typeof route === 'function'

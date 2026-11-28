@@ -98,9 +98,8 @@
       label="Name"
       bind:value={name}
       error={nameError}
-      aria-required="true"
       maxlength={200}
-      hint="One line. You can write the full spec afterwards."
+      hint="Required. One line; you can write the full spec afterwards."
     />
     <Input
       label="Summary (optional)"

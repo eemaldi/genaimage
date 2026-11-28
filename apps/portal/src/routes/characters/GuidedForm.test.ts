@@ -10,7 +10,6 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createApiClient } from '../../lib/api/client';
 import {
   checkpointsFixture,
-  specFixture,
   versionFixture,
   workflowFixture,
 } from './fixtures';
