@@ -107,8 +107,8 @@ impl UploadStore {
         directory.open_image(metadata.byte_size).await
     }
 
-    /// Checks that the stored image exists and still matches its recorded size
-    /// and SHA-256, without holding it in memory.
+    /// Checks that the stored image exists and still matches its recorded size,
+    /// SHA-256 and media type (detected from its first bytes), without holding it in memory.
     pub(crate) async fn verify(&self, metadata: &UploadMetadata) -> Result<(), UploadError> {
         let directory = DigestDirectory::open(&self.root.join(&metadata.sha256)).await?;
         verify_image(&directory, metadata).await
@@ -292,16 +292,26 @@ async fn verify_image(
     let mut reader = file.take(metadata.byte_size.saturating_add(1));
     let mut hash = Sha256::new();
     let mut size = 0;
+    let mut header = [0; 12];
     let mut buffer = [0; 16 * 1024];
     loop {
         let count = reader.read(&mut buffer).await?;
         if count == 0 {
             break;
         }
+        if size < header.len() as u64 {
+            let start = size as usize;
+            let copied = count.min(header.len() - start);
+            header[start..start + copied].copy_from_slice(&buffer[..copied]);
+        }
         size += count as u64;
         hash.update(&buffer[..count]);
     }
-    if size != metadata.byte_size || hex::encode(hash.finalize()) != metadata.sha256 {
+    let header = &header[..(size as usize).min(header.len())];
+    if size != metadata.byte_size
+        || hex::encode(hash.finalize()) != metadata.sha256
+        || detected_type(header) != Some(metadata.media_type.as_str())
+    {
         return Err(UploadError::Integrity);
     }
     Ok(())
@@ -426,5 +436,44 @@ fn sanitise(filename: &str) -> String {
         "image".into()
     } else {
         safe.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn published_png(root: &Path) -> (UploadStore, UploadMetadata) {
+        let store = UploadStore::new(root, 1024 * 1024);
+        let mut staged = store.stage("sketch.png").await.unwrap();
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend([7; 40_000]);
+        staged.write_chunk(&bytes).await.unwrap();
+        let metadata = staged.publish().await.unwrap();
+        (store, metadata)
+    }
+
+    #[tokio::test]
+    async fn verify_accepts_an_intact_upload_and_checks_the_media_type_from_its_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, metadata) = published_png(root.path()).await;
+        store.verify(&metadata).await.unwrap();
+
+        let mislabelled = UploadMetadata {
+            media_type: "image/jpeg".into(),
+            upload_id: metadata.upload_id.clone(),
+            sha256: metadata.sha256.clone(),
+            byte_size: metadata.byte_size,
+            original_filename: metadata.original_filename.clone(),
+        };
+        assert!(matches!(
+            store.verify(&mislabelled).await,
+            Err(UploadError::Integrity)
+        ));
+        store.verified_bytes(&metadata).await.unwrap();
+        assert!(matches!(
+            store.verified_bytes(&mislabelled).await,
+            Err(UploadError::Integrity)
+        ));
     }
 }

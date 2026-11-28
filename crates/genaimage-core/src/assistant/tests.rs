@@ -1433,7 +1433,11 @@ impl crate::AssistantTool for TierTool {
     fn json_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
-            "properties": {"upload_id": {"type": "string"}, "value": {"type": "integer"}},
+            "properties": {
+                "upload_id": {"type": "string"},
+                "note": {"type": "string"},
+                "value": {"type": "integer"}
+            },
             "required": [],
             "additionalProperties": false
         })
@@ -2084,4 +2088,80 @@ async fn an_attached_upload_is_accepted_and_an_edit_cannot_swap_in_another_one()
     )
     .await;
     assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+/// Whether the note became a pending card, and the refusal the model was told.
+async fn pending_after_a_note(
+    service: &ConversationService,
+    llm: &ScriptedLlm,
+    note: &str,
+) -> (bool, Option<String>) {
+    llm.scripts.lock().unwrap().clear();
+    script(
+        llm,
+        vec![tool_call("n1", "note", serde_json::json!({"note": note}))],
+    );
+    script(llm, vec![ChatDelta::Text("noted".into())]);
+    let conversation = service.create_conversation("Note".into()).await.unwrap();
+    collect(
+        service
+            .send_message(&conversation.id, user("note it"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let pending = service
+        .pending_confirmation(&conversation.id)
+        .await
+        .unwrap()
+        .is_some();
+    let detail = service
+        .get_conversation(&conversation.id, None)
+        .await
+        .unwrap();
+    let refusal = detail
+        .messages
+        .iter()
+        .find_map(|message| match &message.content {
+            crate::ChatMessage::Tool { result, .. } => result["error"].as_str().map(str::to_owned),
+            _ => None,
+        });
+    (pending, refusal)
+}
+
+#[tokio::test]
+async fn an_undeclared_digest_is_enforced_only_when_it_is_or_may_be_a_stored_upload() {
+    use crate::ConfirmationTier::Compact;
+
+    let digest = format!("sha256:{}", "cd".repeat(32));
+    let hash = digest.strip_prefix("sha256:").unwrap();
+
+    // The store reports it absent: a lookalike such as a profile revision.
+    let (tool, _) = tier_tool("note", Compact, true);
+    let (_root, service, llm) = upload_fixture(Vec::new(), vec![tool]).await;
+    let (pending, refusal) = pending_after_a_note(&service, &llm, &digest).await;
+    assert!(
+        pending && refusal.is_none(),
+        "an absent upload is not enforced"
+    );
+
+    // The store holds a readable upload the user never attached.
+    let stored = publish_upload(&service, 8).await;
+    let (pending, events) = pending_after_a_note(&service, &llm, &stored).await;
+    assert!(!pending && events.unwrap().contains("not attached by the user"));
+
+    // The store cannot read the entry: fail closed.
+    let (tool, _) = tier_tool("note", Compact, true);
+    let (root, service, llm) = upload_fixture(Vec::new(), vec![tool]).await;
+    let entry = root.path().join("uploads").join(hash);
+    std::fs::create_dir_all(&entry).unwrap();
+    std::fs::write(entry.join("metadata.json"), "{").unwrap();
+    let (pending, events) = pending_after_a_note(&service, &llm, &digest).await;
+    assert!(!pending && events.unwrap().contains("not attached by the user"));
+
+    // No upload store: nothing can be resolved, so every candidate is enforced.
+    let (tool, _) = tier_tool("note", Compact, true);
+    let (_root, service, llm) = runtime_fixture(Vec::new(), vec![tool]).await;
+    let (pending, events) = pending_after_a_note(&service, &llm, &digest).await;
+    assert!(!pending && events.unwrap().contains("not attached by the user"));
 }

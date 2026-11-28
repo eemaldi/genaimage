@@ -1156,8 +1156,9 @@ fn shown_id(id: &str) -> String {
 }
 
 /// Every string in the arguments, at any depth, that is spelled like an upload
-/// ID. A tool's own `referenced_uploads` gives the clearer message, and this
-/// scan fails closed for a tool that forgot to declare an upload.
+/// ID. The spelling alone does not make an upload: a checkpoint profile
+/// revision has the same `sha256:<64 hex>` grammar. `uploads_to_enforce`
+/// resolves each candidate against the upload store.
 fn collect_upload_ids(value: &Value, found: &mut Vec<String>) {
     match value {
         Value::String(text) => {
@@ -1180,6 +1181,35 @@ fn collect_upload_ids(value: &Value, found: &mut Vec<String>) {
     }
 }
 
+/// The uploads a tool call must have had attached: what the tool declares, plus
+/// every string in the arguments that resolves to a stored upload, so a tool
+/// that forgot to declare one still fails closed. A candidate the store reports
+/// as absent is not an upload (a profile revision, a digest quoted in a
+/// description) and is ignored; the paths that consume an upload refuse an
+/// unknown ID themselves. A candidate the store cannot read is enforced, and
+/// without an upload store every candidate is, because nothing can be resolved.
+async fn uploads_to_enforce(
+    service: &ConversationService,
+    tool: &Arc<dyn AssistantTool>,
+    arguments: &Value,
+) -> Result<Vec<String>> {
+    let mut enforced = tool.referenced_uploads(arguments).await?;
+    let mut candidates = Vec::new();
+    collect_upload_ids(arguments, &mut candidates);
+    candidates.sort();
+    candidates.dedup();
+    for candidate in candidates {
+        let is_upload = match &service.uploads {
+            None => true,
+            Some(store) => !matches!(store.metadata(&candidate).await, Ok(None)),
+        };
+        if is_upload {
+            enforced.push(candidate);
+        }
+    }
+    Ok(enforced)
+}
+
 /// A tool argument may name only an upload the user attached in this
 /// conversation, whether the tool declares it or not.
 async fn ensure_attached_uploads(
@@ -1188,8 +1218,7 @@ async fn ensure_attached_uploads(
     tool: &Arc<dyn AssistantTool>,
     arguments: &Value,
 ) -> Result<()> {
-    let mut referenced = tool.referenced_uploads(arguments).await?;
-    collect_upload_ids(arguments, &mut referenced);
+    let referenced = uploads_to_enforce(service, tool, arguments).await?;
     if referenced.is_empty() {
         return Ok(());
     }

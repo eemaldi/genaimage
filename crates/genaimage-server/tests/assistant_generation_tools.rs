@@ -6,9 +6,9 @@ use common::ApiHarness;
 use futures_util::StreamExt;
 use genaimage_api::{
     client::{AssistantEventStream, AssistantStreamEvent, Client, Error},
-    AssistantChatContent, AssistantConfirmationDecisionKind, AssistantConfirmationRequest,
-    AssistantToolConfirmationStatus, CreateAssistantConversationRequest,
-    SendAssistantMessageRequest,
+    AssistantChatContent, AssistantConfirmationDecisionKind, AssistantConfirmationPreviewRequest,
+    AssistantConfirmationRequest, AssistantToolConfirmationStatus,
+    CreateAssistantConversationRequest, SendAssistantMessageRequest,
 };
 use genaimage_core::{
     assistant::tools::builtin_assistant_tools, AssistantTool, Event, LlmRoles, RunRecord,
@@ -90,6 +90,7 @@ fn client(api: &ApiHarness) -> Client {
 fn message(text: &str) -> SendAssistantMessageRequest {
     SendAssistantMessageRequest {
         content: vec![AssistantChatContent::Text(text.to_owned())],
+        ..Default::default()
     }
 }
 
@@ -668,6 +669,64 @@ async fn a_confirmed_submission_pins_the_profile_and_links_the_character_in_prov
         key, paused.confirmation_id,
         "the confirmation is the idempotency key"
     );
+}
+
+#[tokio::test]
+async fn a_profile_revision_is_not_mistaken_for_an_upload_in_chat_or_in_an_edit() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let arguments = run_arguments(&api);
+    let revision = arguments["checkpoint_profile_revision"].as_str().unwrap();
+    assert!(revision.starts_with("sha256:") && revision.len() == "sha256:".len() + 64);
+
+    let conversation = create_conversation(&client).await;
+    llm.set_scripts([
+        tool_script("call", "propose_run", arguments.clone()),
+        text_script("done"),
+    ]);
+    let mut stream = client
+        .send_assistant_message(&conversation, &message("propose"))
+        .await
+        .unwrap();
+    let (ok, result) = finish(&mut stream).await;
+    assert!(ok, "propose_run was refused as an upload: {result}");
+    assert_eq!(result["checkpoint_profile"]["id"], "base");
+
+    let paused = pause_tool(&llm, &client, "submit_run", arguments.clone()).await;
+    assert_eq!(paused.preview["checkpoint_profile"]["id"], "base");
+    let mut edited = arguments.clone();
+    edited["parameters"]["seed"] = json!(11);
+    let reviewed = client
+        .preview_assistant_confirmation(
+            &paused.conversation,
+            &paused.confirmation_id,
+            &AssistantConfirmationPreviewRequest {
+                arguments: edited.clone(),
+            },
+        )
+        .await
+        .expect("the preview of an edit that keeps the profile revision");
+    assert_eq!(
+        reviewed.preview.as_ref().unwrap()["checkpoint_profile"]["id"],
+        "base"
+    );
+    let mut stream = client
+        .decide_assistant_confirmation(
+            &paused.conversation,
+            &paused.confirmation_id,
+            &AssistantConfirmationRequest {
+                decision: AssistantConfirmationDecisionKind::Edit,
+                arguments: Some(edited),
+                reason: None,
+                preview_token: Some(reviewed.preview_token),
+            },
+        )
+        .await
+        .expect("the edit decision is not refused as an upload");
+    let (ok, result) = finish(&mut stream).await;
+    assert!(ok, "{result}");
+    assert_eq!(result["status"], "queued");
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
