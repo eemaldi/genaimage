@@ -785,7 +785,9 @@ mod tests {
         let fields = required.iter().filter_map(Value::as_str).map(|name| {
             let property = &properties[name];
             let value = match property["type"].as_str() {
-                Some("string") => json!("x"),
+                Some("string") => property["enum"][0]
+                    .as_str()
+                    .map_or(json!("x"), |first| json!(first)),
                 Some("integer" | "number") => json!(property["minimum"].as_u64().unwrap_or(1)),
                 Some("boolean") => json!(true),
                 Some("array") => json!([]),
