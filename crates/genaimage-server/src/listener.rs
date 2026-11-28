@@ -52,6 +52,7 @@ pub async fn serve_on_listener(
         ),
         Err(error) => tracing::warn!(%error, "Could not check for interrupted batches"),
     }
+    state.start_run_monitor_bridge();
     tracing::info!(%address, "GenAImage server listening");
     let app = build_app(state.clone(), address.port());
     serve_connections(listener, app, state, signal, drain_timeout).await;

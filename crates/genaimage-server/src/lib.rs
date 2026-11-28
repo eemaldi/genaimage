@@ -24,7 +24,7 @@ use axum::{
 use genaimage_core::{
     assistant::{ConversationService, PromptTemplates},
     models::{LlmModelManager, PullRegistry},
-    Harness, HarnessError, LlmRoles,
+    Event, Harness, HarnessError, LlmRoles, ReceiveError, RunRecord, RunStatus,
 };
 use genaimage_llm::{
     OllamaModelManager, OpenAiCompatibleProvider, OpenAiCompatibleProviderOptions,
@@ -223,6 +223,60 @@ impl AppState {
                 tracing::warn!(run_id = id, %error, "Run monitoring stopped; reconcile to refresh the state");
             }
         });
+    }
+
+    /// Monitors every run that reaches the queue, whoever submitted it. A run
+    /// submitted by the assistant, which has no HTTP handler of its own, is
+    /// otherwise never polled to its end. The subscription is taken before this
+    /// returns, so no event after it is missed, and the task is tracked so that
+    /// shutdown drains it. After a lagged or invalidated stream the runs still in
+    /// flight are scanned, since events were dropped.
+    pub(crate) fn start_run_monitor_bridge(&self) {
+        let state = self.clone();
+        let mut events = state.harness().events().subscribe();
+        let admitted = self.spawn_run_task(async move {
+            loop {
+                let received = tokio::select! {
+                    biased;
+                    () = state.lifecycle.shutdown.cancelled() => return,
+                    received = events.recv() => received,
+                };
+                match received {
+                    Ok(envelope) => match envelope.event {
+                        Event::RunQueued { run } | Event::RunStarted { run } => {
+                            state.monitor_if_in_flight(&run);
+                        }
+                        _ => {}
+                    },
+                    Err(ReceiveError::ResyncRequired(_)) => {
+                        events = state.harness().events().subscribe();
+                        state.monitor_in_flight_runs().await;
+                    }
+                    Err(ReceiveError::Closed) => return,
+                }
+            }
+        });
+        if admitted.is_none() {
+            tracing::warn!("Run monitoring was not started because the server is shutting down");
+        }
+    }
+
+    fn monitor_if_in_flight(&self, run: &RunRecord) {
+        if matches!(
+            run.status,
+            RunStatus::Queued | RunStatus::Running | RunStatus::Cancelling
+        ) {
+            self.ensure_run_monitor(self.harness(), run.id.clone());
+        }
+    }
+
+    async fn monitor_in_flight_runs(&self) {
+        match self.harness().repository().as_async().list(500).await {
+            Ok(runs) => runs.iter().for_each(|run| self.monitor_if_in_flight(run)),
+            Err(error) => {
+                tracing::warn!(%error, "Could not scan for runs that need monitoring");
+            }
+        }
     }
 
     async fn drain_run_tasks(&self, timeout: Duration) {

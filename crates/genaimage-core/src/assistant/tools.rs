@@ -7,10 +7,10 @@ use serde_json::{json, Value};
 use crate::{
     assistant::VisionReviewService,
     media::{IndexedOutput, OutputListQuery},
-    AssistantTool, Harness, HarnessError, LlmRoles, ParameterKind, Result, RunRequest, RunStatus,
-    ToolContext,
+    AssistantTool, Harness, HarnessError, LlmRoles, ParameterKind, Result, RunStatus, ToolContext,
 };
 
+mod generation;
 mod read;
 
 const WORKFLOW_LIST_LIMIT: usize = 50;
@@ -26,16 +26,6 @@ const MAX_TOOL_NOTES: usize = 64;
 #[serde(deny_unknown_fields)]
 struct WorkflowArguments {
     workflow_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RunArguments {
-    workflow_id: String,
-    workflow_revision: String,
-    #[serde(default)]
-    preset: Option<String>,
-    parameters: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -61,12 +51,6 @@ pub fn builtin_assistant_tools(
         Arc::new(InspectWorkflowTool {
             harness: Arc::clone(&harness),
         }),
-        Arc::new(ProposeRunTool {
-            harness: Arc::clone(&harness),
-        }),
-        Arc::new(SubmitRunTool {
-            harness: Arc::clone(&harness),
-        }),
         Arc::new(RunStatusTool {
             harness: Arc::clone(&harness),
         }),
@@ -83,6 +67,7 @@ pub fn builtin_assistant_tools(
         }),
     ];
     tools.extend(read::read_tools(&harness));
+    tools.extend(generation::generation_tools(&harness));
     tools
 }
 
@@ -221,96 +206,6 @@ impl AssistantTool for InspectWorkflowTool {
             result["profile_pack_problems"] = problems;
         }
         Ok(bounded_tool_result(result))
-    }
-}
-
-struct ProposeRunTool {
-    harness: Arc<Harness>,
-}
-
-#[async_trait]
-impl AssistantTool for ProposeRunTool {
-    fn name(&self) -> &str {
-        "propose_run"
-    }
-
-    fn description(&self) -> &str {
-        "Validate a pinned run proposal and return every effective value, including preset, default and inherited inputs. It never submits."
-    }
-
-    fn json_schema(&self) -> Value {
-        run_schema()
-    }
-
-    fn requires_confirmation(&self) -> bool {
-        false
-    }
-
-    async fn invoke(&self, _context: ToolContext, arguments: Value) -> Result<Value> {
-        let arguments: RunArguments = serde_json::from_value(arguments)?;
-        resolve_run_proposal(&self.harness, arguments)
-            .await
-            .map(bounded_tool_result)
-    }
-}
-
-struct SubmitRunTool {
-    harness: Arc<Harness>,
-}
-
-#[async_trait]
-impl AssistantTool for SubmitRunTool {
-    fn name(&self) -> &str {
-        "submit_run"
-    }
-
-    fn description(&self) -> &str {
-        "Submit an exactly reviewed, revision-pinned run. The confirmation ID is reused as the idempotency key."
-    }
-
-    fn json_schema(&self) -> Value {
-        run_schema()
-    }
-
-    fn requires_confirmation(&self) -> bool {
-        true
-    }
-
-    async fn preview(&self, arguments: &Value) -> Result<Option<Value>> {
-        let arguments: RunArguments = serde_json::from_value(arguments.clone())?;
-        resolve_run_proposal(&self.harness, arguments)
-            .await
-            .map(Some)
-    }
-
-    async fn invoke(&self, context: ToolContext, arguments: Value) -> Result<Value> {
-        let confirmation_id = context.confirmation_id.ok_or_else(|| {
-            HarnessError::ToolConfirmationConflict(
-                "submit_run requires a confirmation ID and cannot be invoked automatically".into(),
-            )
-        })?;
-        let arguments: RunArguments = serde_json::from_value(arguments)?;
-        resolve_run_request(&self.harness, &arguments).await?;
-        let submission = self
-            .harness
-            .submit_keyed(
-                confirmation_id,
-                RunRequest {
-                    workflow: arguments.workflow_id,
-                    workflow_revision: Some(arguments.workflow_revision),
-                    character: None,
-                    preset: arguments.preset,
-                    parameters: arguments.parameters,
-                    version: None,
-                    checkpoint_profile: None,
-                    checkpoint_profile_revision: None,
-                },
-            )
-            .await?;
-        Ok(bounded_tool_result(json!({
-            "run_id": submission.run.id,
-            "status": submission.run.status.as_str()
-        })))
     }
 }
 
@@ -509,55 +404,6 @@ impl AssistantTool for ReviewAgainstSpecTool {
     }
 }
 
-async fn resolve_run_proposal(harness: &Harness, arguments: RunArguments) -> Result<Value> {
-    let workflow = load_workflow(
-        harness,
-        &arguments.workflow_id,
-        Some(&arguments.workflow_revision),
-    )?;
-    harness
-        .validate_proposal_with_uploads(
-            &workflow,
-            arguments.preset.as_deref(),
-            &arguments.parameters,
-        )
-        .await
-        .map_err(proposal_error)?;
-    let bound = workflow.bind(arguments.preset.as_deref(), &arguments.parameters)?;
-    let mut effective_parameters = bound.parameters;
-    for (name, _, value) in
-        workflow.inherited_inputs(arguments.preset.as_deref(), &arguments.parameters)?
-    {
-        effective_parameters
-            .entry(name.to_owned())
-            .or_insert_with(|| value.clone());
-    }
-    Ok(json!({
-        "workflow_id": workflow.manifest.id,
-        "workflow_revision": workflow.revision(),
-        "preset": arguments.preset,
-        "parameters": effective_parameters,
-        "issues": []
-    }))
-}
-
-async fn resolve_run_request(harness: &Harness, arguments: &RunArguments) -> Result<()> {
-    let workflow = load_workflow(
-        harness,
-        &arguments.workflow_id,
-        Some(&arguments.workflow_revision),
-    )?;
-    harness
-        .validate_proposal_with_uploads(
-            &workflow,
-            arguments.preset.as_deref(),
-            &arguments.parameters,
-        )
-        .await
-        .map_err(proposal_error)?;
-    Ok(())
-}
-
 fn load_workflow(
     harness: &Harness,
     workflow_id: &str,
@@ -600,20 +446,6 @@ fn workflow_schema() -> Value {
             "workflow_id": {"type": "string", "minLength": 1}
         },
         "required": ["workflow_id"],
-        "additionalProperties": false
-    })
-}
-
-fn run_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "workflow_id": {"type": "string", "minLength": 1},
-            "workflow_revision": {"type": "string", "minLength": 1},
-            "preset": {"type": "string", "minLength": 1},
-            "parameters": {"type": "object"}
-        },
-        "required": ["workflow_id", "workflow_revision", "parameters"],
         "additionalProperties": false
     })
 }
@@ -882,5 +714,165 @@ mod tests {
             .unwrap()
             .iter()
             .any(|note| note.as_str().unwrap().contains("identifier")));
+    }
+
+    struct NoBackend;
+
+    fn unused<T>() -> Result<T> {
+        Err(HarnessError::UnsupportedOperation(
+            "the schema tests never call the backend".to_owned(),
+        ))
+    }
+
+    #[async_trait]
+    impl crate::ImageBackend for NoBackend {
+        fn name(&self) -> &str {
+            "none"
+        }
+        fn base_url(&self) -> &str {
+            "fake://none"
+        }
+        async fn health(&self) -> Result<crate::image_backend::BackendHealth> {
+            unused()
+        }
+        async fn object_info(&self) -> Result<Value> {
+            unused()
+        }
+        async fn queue(&self) -> Result<crate::image_backend::QueueSnapshot> {
+            unused()
+        }
+        async fn submit(
+            &self,
+            _: &Value,
+            _: &str,
+            _: &str,
+        ) -> Result<crate::image_backend::PromptResponse> {
+            unused()
+        }
+        async fn history(&self, _: &str) -> Result<crate::image_backend::HistorySnapshot> {
+            unused()
+        }
+        async fn delete_queued(&self, _: &str) -> Result<Value> {
+            unused()
+        }
+        async fn interrupt(&self, _: &str) -> Result<Value> {
+            unused()
+        }
+        async fn upload_image(
+            &self,
+            _: &std::path::Path,
+        ) -> Result<crate::image_backend::UploadResponse> {
+            unused()
+        }
+        async fn download_output(
+            &self,
+            _: &crate::image_backend::OutputReference,
+        ) -> Result<Vec<u8>> {
+            unused()
+        }
+        async fn monitor_events(&self, _: &str) -> Result<crate::image_backend::EventMonitor> {
+            unused()
+        }
+    }
+
+    /// The smallest value a schema accepts: every required property, filled
+    /// by type, so that one optional argument at a time can be added to it.
+    fn minimal_instance(schema: &Value) -> Value {
+        let properties = schema["properties"].as_object().unwrap();
+        let required = schema["required"].as_array().cloned().unwrap_or_default();
+        let fields = required.iter().filter_map(Value::as_str).map(|name| {
+            let property = &properties[name];
+            let value = match property["type"].as_str() {
+                Some("string") => json!("x"),
+                Some("integer" | "number") => json!(property["minimum"].as_u64().unwrap_or(1)),
+                Some("boolean") => json!(true),
+                Some("array") => json!([]),
+                Some("object") if property.get("required").is_some() => minimal_instance(property),
+                Some("object") => json!({}),
+                other => panic!("no sample for {name}: {other:?}"),
+            };
+            (name.to_owned(), value)
+        });
+        Value::Object(fields.collect())
+    }
+
+    fn with_field(instance: &Value, name: &str, value: Value) -> Value {
+        let mut instance = instance.clone();
+        instance[name] = value;
+        instance
+    }
+
+    #[test]
+    fn every_tool_schema_accepts_its_documented_arguments_and_rejects_unknown_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let config =
+            crate::HarnessConfig::load_with(directory.path(), None, directory.path(), |key| {
+                match key {
+                    "HOME" | "XDG_CONFIG_HOME" | "XDG_DATA_HOME" => {
+                        Some(directory.path().display().to_string())
+                    }
+                    _ => None,
+                }
+            })
+            .unwrap();
+        let harness = Arc::new(Harness::new(config, Arc::new(NoBackend)).unwrap());
+        let tools = builtin_assistant_tools(harness, LlmRoles::new(&Default::default(), None));
+        assert!(tools.len() >= 17, "{} tools", tools.len());
+        let mut checked = (0, 0);
+        for tool in tools {
+            let (name, schema) = (tool.name().to_owned(), tool.json_schema());
+            crate::tool_schema::validate_schema(&schema).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let base = minimal_instance(&schema);
+            crate::tool_schema::validate_instance(&schema, &base)
+                .unwrap_or_else(|e| panic!("{name} rejects its minimal arguments: {e}"));
+            assert!(
+                crate::tool_schema::validate_instance(
+                    &schema,
+                    &with_field(&base, "unknown_field", json!(1))
+                )
+                .is_err(),
+                "{name} accepts an unknown field"
+            );
+            let properties = schema["properties"].as_object().unwrap();
+            if properties.contains_key("cursor") {
+                let page = with_field(&base, "cursor", json!("ann.1.i2"));
+                crate::tool_schema::validate_instance(&schema, &page)
+                    .unwrap_or_else(|e| panic!("{name} rejects a cursor: {e}"));
+                assert!(
+                    crate::tool_schema::validate_instance(
+                        &schema,
+                        &with_field(&base, "cursor", json!(""))
+                    )
+                    .is_err(),
+                    "{name} accepts an empty cursor"
+                );
+                checked.0 += 1;
+            }
+            if properties.contains_key("character") {
+                let linked = with_field(&base, "character", json!({"id": "c", "spec_version": 1}));
+                crate::tool_schema::validate_instance(&schema, &linked)
+                    .unwrap_or_else(|e| panic!("{name} rejects a character link: {e}"));
+                for bad in [
+                    json!({"id": "c"}),
+                    json!({"id": "c", "spec_version": 0}),
+                    json!({"id": "c", "spec_version": 1, "extra": true}),
+                ] {
+                    assert!(
+                        crate::tool_schema::validate_instance(
+                            &schema,
+                            &with_field(&base, "character", bad)
+                        )
+                        .is_err(),
+                        "{name} accepts a malformed character link"
+                    );
+                }
+                checked.1 += 1;
+            }
+        }
+        assert!(checked.0 >= 5, "only {} tools take a cursor", checked.0);
+        assert!(
+            checked.1 >= 2,
+            "propose_run and submit_run take a character"
+        );
     }
 }
