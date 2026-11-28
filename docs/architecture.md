@@ -353,7 +353,12 @@ submitted value. Spec edits, output decisions and reference changes are
 append-only, so they are `compact`, a one-tap confirmation that can show an
 undo: `create_character`, `update_character_spec` (a new version, never an
 overwrite), `decide_output` (`approved`, `rejected`, or `cleared` as the undo),
-`attach_reference` and `remove_reference` (soft). Each passes the confirmation ID
+`attach_reference` and `remove_reference` (soft). Only decisions and attached
+references can be undone, and each preview says so with `undoable`; a spec is
+never undone, because a mistaken version is corrected by a new one. An undo
+(`cleared`) must name the spec version of the decision it clears, which the
+preview and the write check in one transaction, so it cannot be recorded against
+another version. Each passes the confirmation ID
 to the character service as its `IdempotencyKey`, so a retried decision replays
 the first write; its result says `replayed`, and the same key with another
 request is an `IdempotencyConflict`, never reported as success. Their previews
@@ -380,9 +385,18 @@ user did not attach to a message of the same conversation, with an actionable
 error (an upload attached in another conversation is refused too). Nothing is
 written and no confirmation card is created. `attach_reference` names its
 `upload_id`; `propose_run` and `submit_run` name the explicit values of the
-workflow's `image_upload` parameters (a workflow default or preset value comes from
-the workflow and is shown as an inherited value). The check lives in the runtime,
-so a new tool inherits it by declaring its uploads.
+workflow's `image_upload` parameters (a non-string value is refused with a message
+that says so). A workflow default or preset value is pack or user configuration,
+not an assistant choice: it is accepted without an attachment, and the full card
+shows the image among the effective values, with its source where the preview
+labels one. The check lives in the runtime and fails closed: besides what a tool
+declares, any string in the arguments, at any depth, that is spelled as an upload
+ID must be an upload the user attached here, so a tool that forgets to declare
+an upload is still held to the rule. The declaration gives a clearer message, and
+a conformance test requires every built-in tool whose schema can carry an
+upload to declare it. A message attachment and an `attach_reference` upload must
+also verify against the upload store (size and SHA-256), so a corrupt image is
+refused before anything is stored.
 
 ### Live event stream
 

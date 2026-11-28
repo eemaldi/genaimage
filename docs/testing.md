@@ -78,7 +78,11 @@ The current scripted scenarios cover:
   a `based_on` conflict carrying the latest version, undo through `decide_output`,
   one record per confirmation ID, and a pending compact card that goes stale
   when the character moves on; plus the unattached-upload refusal for
-  `propose_run` and `submit_run` image parameters. The core tests in
+  `propose_run` and `submit_run` image parameters; the exact-version undo;
+  stale compact cards answering 409; reorder-only diffs; the fail-closed scan
+  for an undeclared upload ID and the conformance test that every tool whose
+  schema can carry an upload declares it; a corrupt upload refused early; and a
+  preset-bound image shown in the full card. The core tests in
   `assistant/tests.rs` cover the tier after a reload, an interrupted compact
   invocation settling as `outcome_unknown`, and the persistence of attachments; and
 - the read-only chat-only tools (`assistant_read_tools.rs`): a fake-LLM
