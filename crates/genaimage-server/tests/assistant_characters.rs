@@ -1,0 +1,1378 @@
+mod common;
+
+use std::{io::Cursor, sync::atomic::Ordering};
+
+use common::{install_workflow, ApiHarness};
+use futures_util::StreamExt;
+use genaimage_api::{
+    client::{AssistantStreamEvent, Client, Error},
+    AssistantChatContent, AssistantConfirmationDecisionKind, AssistantConfirmationPreviewRequest,
+    AssistantConfirmationRequest, AssistantConfirmationTier, AssistantToolAuditQuery,
+    CreateAssistantConversationRequest, SendAssistantMessageRequest,
+};
+use genaimage_core::{
+    assistant::tools::builtin_assistant_tools, AssistantTool, ConfirmationTier, HarnessError,
+    LlmRoles, ToolContext,
+};
+use genaimage_test_support::{FakeLlmEvent, FakeLlmScript, FakeLlmServer, FakeToolCallDelta};
+use reqwest::{multipart, Method, StatusCode};
+use serde_json::{json, Value};
+
+const TEXT_MODEL: &str = "assistant-text";
+const VISION_MODEL: &str = "assistant-vision";
+
+fn models_script(events: Vec<FakeLlmEvent>) -> FakeLlmScript {
+    FakeLlmScript::default()
+        .with_events(events)
+        .with_models_response(json!({
+            "object": "list",
+            "data": [
+                {"id": TEXT_MODEL, "supports_tools": true, "supports_vision": false},
+                {"id": VISION_MODEL, "supports_tools": false, "supports_vision": true}
+            ]
+        }))
+}
+
+fn tool_script(id: &str, name: &str, arguments: Value) -> FakeLlmScript {
+    models_script(vec![
+        FakeLlmEvent::tool_calls([FakeToolCallDelta::new(0)
+            .id(id)
+            .name(name)
+            .arguments(serde_json::to_string(&arguments).unwrap())]),
+        FakeLlmEvent::finish("tool_calls"),
+        FakeLlmEvent::Done,
+    ])
+}
+
+fn text_script(text: &str) -> FakeLlmScript {
+    models_script(vec![
+        FakeLlmEvent::text(text),
+        FakeLlmEvent::finish("stop"),
+        FakeLlmEvent::Done,
+    ])
+}
+
+async fn start() -> (ApiHarness, FakeLlmServer) {
+    let llm = FakeLlmServer::start(text_script("ready")).await;
+    let llm_url = llm.base_url();
+    let api = ApiHarness::start_with_builtin_assistant_tools(
+        5,
+        &[
+            ("GENAIMAGE_LLM_URL", llm_url.as_str()),
+            ("GENAIMAGE_LLM_TEXT_MODEL", TEXT_MODEL),
+            ("GENAIMAGE_LLM_VISION_MODEL", VISION_MODEL),
+        ],
+    )
+    .await;
+    (api, llm)
+}
+
+fn tool(api: &ApiHarness, name: &str) -> std::sync::Arc<dyn AssistantTool> {
+    builtin_assistant_tools(
+        api.core.clone(),
+        LlmRoles::new(&api.core.config().llm, None),
+    )
+    .into_iter()
+    .find(|tool| tool.name() == name)
+    .unwrap_or_else(|| panic!("no tool {name}"))
+}
+
+async fn preview(api: &ApiHarness, name: &str, arguments: Value) -> Result<Value, HarnessError> {
+    Ok(tool(api, name)
+        .preview(&arguments)
+        .await?
+        .expect("a compact tool previews"))
+}
+
+async fn confirmed(
+    api: &ApiHarness,
+    name: &str,
+    confirmation_id: &str,
+    arguments: Value,
+) -> Result<Value, HarnessError> {
+    tool(api, name)
+        .invoke(
+            ToolContext {
+                conversation_id: "c".into(),
+                tool_call_id: "t".into(),
+                confirmation_id: Some(confirmation_id.into()),
+            },
+            arguments,
+        )
+        .await
+}
+
+fn spec() -> Value {
+    json!({
+        "summary": "A lighthouse keeper",
+        "elements": [
+            {"id": "hat", "category": "clothing", "description": "Yellow sou'wester", "requirement": "mandatory"},
+            {"id": "coat", "category": "clothing", "description": "Oilskin coat", "requirement": "flexible"}
+        ],
+        "palette": [
+            {"name": "Oilskin", "hex": "#ffcc00", "role": "primary"},
+            {"name": "Sea", "hex": "#003366"}
+        ],
+        "views": ["front", "side"]
+    })
+}
+
+async fn api_json(api: &ApiHarness, path: &str, body: &Value) -> Value {
+    let response = api
+        .request(Method::POST, path)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "{path}: {}",
+        response.status()
+    );
+    response.json().await.unwrap()
+}
+
+async fn get_json(api: &ApiHarness, path: &str) -> Value {
+    api.request(Method::GET, path)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn upload(api: &ApiHarness, seed: u8) -> String {
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([seed, 0, 0])))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let response = api
+        .request(Method::POST, "/api/v1/uploads")
+        .multipart(
+            multipart::Form::new().part(
+                "file",
+                multipart::Part::bytes(png.into_inner())
+                    .file_name("sketch.png")
+                    .mime_str("image/png")
+                    .unwrap(),
+            ),
+        )
+        .send()
+        .await
+        .unwrap();
+    let body: Value = response.json().await.unwrap();
+    body["upload_id"].as_str().unwrap().to_owned()
+}
+
+async fn create_character(api: &ApiHarness, body: Value) -> String {
+    let created = api_json(api, "/api/v1/characters", &body).await;
+    created["character"]["id"].as_str().unwrap().to_owned()
+}
+
+async fn count(api: &ApiHarness, table: &str) -> i64 {
+    rusqlite::Connection::open(&api.core.config().state_database)
+        .unwrap()
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+async fn completed_run(api: &ApiHarness, number: u32, character: Option<Value>) -> String {
+    api.fake.complete.store(false, Ordering::SeqCst);
+    let mut body =
+        json!({"workflow": "contract-workflow", "preset": "fast", "parameters": {"seed": 99}});
+    if let Some(character) = character {
+        body["character"] = character;
+    }
+    let response = api
+        .request(Method::POST, "/api/v1/runs")
+        .header("Idempotency-Key", format!("chars-{number}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    let run: Value = response.json().await.unwrap();
+    let run_id = run["id"].as_str().unwrap().to_owned();
+    api.fake.complete.store(true, Ordering::SeqCst);
+    for _ in 0..100 {
+        if api.core.reconcile(&run_id).await.unwrap().run.status
+            == genaimage_core::RunStatus::Completed
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let outputs = get_json(api, &format!("/api/v1/outputs?run={run_id}")).await;
+    outputs["outputs"][0]["id"]
+        .as_str()
+        .or_else(|| outputs["outputs"][0]["output_id"].as_str())
+        .unwrap_or_else(|| panic!("no output in {outputs}"))
+        .to_owned()
+}
+
+fn is_conflict(error: &HarnessError) -> bool {
+    matches!(error, HarnessError::CharacterSpecConflict { .. })
+}
+
+#[tokio::test]
+async fn the_character_tools_are_compact_and_the_run_tools_stay_full() {
+    {
+        let (api, _llm) = start().await;
+        for name in [
+            "create_character",
+            "update_character_spec",
+            "decide_output",
+            "attach_reference",
+            "remove_reference",
+        ] {
+            let tool = tool(&api, name);
+            assert!(tool.requires_confirmation(), "{name}");
+            assert_eq!(
+                tool.confirmation_tier(),
+                ConfirmationTier::Compact,
+                "{name}"
+            );
+            assert_eq!(tool.json_schema()["additionalProperties"], false);
+        }
+        let submit = tool(&api, "submit_run");
+        assert!(submit.requires_confirmation());
+        assert_eq!(submit.confirmation_tier(), ConfirmationTier::Full);
+        assert_eq!(
+            serde_json::to_value(ConfirmationTier::Compact).unwrap(),
+            "compact"
+        );
+        assert_eq!(
+            serde_json::to_value(ConfirmationTier::Full).unwrap(),
+            "full"
+        );
+    }
+}
+
+#[tokio::test]
+async fn create_character_previews_without_writing_and_replays_by_confirmation_id() {
+    let (api, _llm) = start().await;
+    let arguments = json!({"name": "Mara", "spec": spec(), "note": "first pass"});
+    let shown = preview(&api, "create_character", arguments.clone())
+        .await
+        .unwrap();
+    assert_eq!(shown["spec_version"], 1);
+    let mut normalised = spec();
+    normalised["palette"][1]["role"] = Value::Null;
+    normalised["style_notes"] = Value::Null;
+    assert_eq!(
+        shown["spec"], normalised,
+        "the preview shows the spec as it is written"
+    );
+    assert_eq!(
+        shown["headline"],
+        "Create character 'Mara' with spec version 1 (2 element(s), 2 palette entries, 2 view(s))"
+    );
+    assert_eq!(
+        count(&api, "characters").await,
+        0,
+        "a preview writes nothing"
+    );
+    assert_eq!(
+        preview(&api, "create_character", arguments.clone())
+            .await
+            .unwrap(),
+        shown,
+        "the preview is deterministic"
+    );
+
+    let first = confirmed(
+        &api,
+        "create_character",
+        "confirmation-1",
+        arguments.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["replayed"], false);
+    assert_eq!(first["spec_version"], 1);
+    let again = confirmed(
+        &api,
+        "create_character",
+        "confirmation-1",
+        arguments.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(again["replayed"], true);
+    assert_eq!(again["character_id"], first["character_id"]);
+    assert_eq!(count(&api, "characters").await, 1);
+    assert_eq!(count(&api, "character_spec_versions").await, 1);
+
+    // The same key for a different request is refused, not replayed as success.
+    let other = confirmed(
+        &api,
+        "create_character",
+        "confirmation-1",
+        json!({"name": "Someone else"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(other, HarnessError::IdempotencyConflict),
+        "{other:?}"
+    );
+    assert_eq!(count(&api, "characters").await, 1);
+
+    for bad in [
+        json!({"name": "  "}),
+        json!({"name": "Mara", "note": "no spec"}),
+        json!({"name": "Mara", "spec": {"summary": "x", "colour_notes": "y"}}),
+        json!({"name": "Mara", "spec": {"summary": "x", "views": ["top"]}}),
+    ] {
+        assert!(
+            preview(&api, "create_character", bad.clone())
+                .await
+                .is_err(),
+            "{bad}"
+        );
+    }
+    let huge = json!({"name": "Mara", "spec": {"summary": "s".repeat(70_000)}});
+    let error = preview(&api, "create_character", huge).await.unwrap_err();
+    assert!(error.to_string().contains("bytes"), "{error}");
+    assert!(
+        confirmed(&api, "create_character", "", json!({"name": "x"}))
+            .await
+            .is_err(),
+        "an empty confirmation id is no idempotency key"
+    );
+    let manual = tool(&api, "create_character")
+        .invoke(
+            ToolContext {
+                conversation_id: "c".into(),
+                tool_call_id: "t".into(),
+                confirmation_id: None,
+            },
+            json!({"name": "Automatic"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(manual, HarnessError::ToolConfirmationConflict(_)));
+    assert_eq!(count(&api, "characters").await, 1);
+}
+
+#[tokio::test]
+async fn the_spec_diff_preview_is_exact() {
+    let (api, _llm) = start().await;
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let mut next = spec();
+    next["summary"] = json!("A lighthouse keeper in storm gear");
+    next["style_notes"] = json!("Gouache");
+    next["elements"] = json!([
+        {"id": "hat", "category": "clothing", "description": "Red sou'wester", "requirement": "mandatory"},
+        {"id": "boots", "category": "equipment", "description": "Rubber boots", "requirement": "flexible"}
+    ]);
+    next["palette"] = json!([
+        {"name": "Oilskin", "hex": "#ffdd00", "role": "primary"},
+        {"name": "Sea", "hex": "#003366"},
+        {"name": "Rust", "hex": "#aa4400"}
+    ]);
+    next["views"] = json!(["side", "back"]);
+    let shown = preview(
+        &api,
+        "update_character_spec",
+        json!({"character_id": id, "based_on": 1, "spec": next, "note": "storm gear"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        shown,
+        json!({
+            "headline": "Add version 2 of 'Mara', based on version 1 (1 summary, 1 style notes; elements +1 -1 ~1; palette +1 -0 ~1; views +1 -1)",
+            "character_id": id,
+            "character_name": "Mara",
+            "based_on": 1,
+            "latest": 1,
+            "new_version": 2,
+            "note": "storm gear",
+            "diff": {
+                "unchanged": false,
+                "summary": {
+                    "before": "A lighthouse keeper",
+                    "after": "A lighthouse keeper in storm gear"
+                },
+                "style_notes": {"before": null, "after": "Gouache"},
+                "elements": {
+                    "added": [
+                        {"id": "boots", "category": "equipment", "description": "Rubber boots", "requirement": "flexible"}
+                    ],
+                    "removed": [
+                        {"id": "coat", "category": "clothing", "description": "Oilskin coat", "requirement": "flexible"}
+                    ],
+                    "changed": [{
+                        "id": "hat",
+                        "fields": ["description"],
+                        "before": {"id": "hat", "category": "clothing", "description": "Yellow sou'wester", "requirement": "mandatory"},
+                        "after": {"id": "hat", "category": "clothing", "description": "Red sou'wester", "requirement": "mandatory"}
+                    }],
+                    "reordered": false
+                },
+                "palette": {
+                    "added": [{"name": "Rust", "hex": "#aa4400", "role": null}],
+                    "removed": [],
+                    "changed": [{
+                        "name": "Oilskin",
+                        "fields": ["hex"],
+                        "before": {"name": "Oilskin", "hex": "#ffcc00", "role": "primary"},
+                        "after": {"name": "Oilskin", "hex": "#ffdd00", "role": "primary"}
+                    }],
+                    "reordered": false
+                },
+                "views": {"added": ["back"], "removed": ["front"], "reordered": false}
+            }
+        })
+    );
+    assert_eq!(
+        count(&api, "character_spec_versions").await,
+        1,
+        "a preview never writes a version"
+    );
+
+    // Order alone is a change the user is shown.
+    let mut reordered = spec();
+    reordered["elements"].as_array_mut().unwrap().reverse();
+    let shown = preview(
+        &api,
+        "update_character_spec",
+        json!({"character_id": id, "based_on": 1, "spec": reordered}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown["diff"]["elements"]["reordered"], true);
+    assert_eq!(shown["diff"]["elements"]["added"], json!([]));
+    assert_eq!(shown["diff"]["unchanged"], false);
+
+    // Nothing to write is refused, never proposed as a new version.
+    let identical = preview(
+        &api,
+        "update_character_spec",
+        json!({"character_id": id, "based_on": 1, "spec": spec()}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        identical.to_string().contains("identical to version 1"),
+        "{identical}"
+    );
+}
+
+#[tokio::test]
+async fn a_stale_based_on_is_an_explicit_conflict_carrying_the_latest_version() {
+    let (api, _llm) = start().await;
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let mut second = spec();
+    second["summary"] = json!("Second");
+    api_json(
+        &api,
+        &format!("/api/v1/characters/{id}/specs"),
+        &json!({"based_on": 1, "spec": second}),
+    )
+    .await;
+    let mut third = spec();
+    third["summary"] = json!("Third");
+
+    let stale = preview(
+        &api,
+        "update_character_spec",
+        json!({"character_id": id, "based_on": 1, "spec": third}),
+    )
+    .await
+    .unwrap_err();
+    match &stale {
+        HarnessError::CharacterSpecConflict {
+            based_on, latest, ..
+        } => assert_eq!((*based_on, *latest), (Some(1), Some(2))),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        stale.to_string().contains("its latest is version 2"),
+        "{stale}"
+    );
+    assert!(stale.to_string().contains("nothing was written"));
+    let omitted = preview(
+        &api,
+        "update_character_spec",
+        json!({"character_id": id, "spec": third}),
+    )
+    .await
+    .unwrap_err();
+    assert!(is_conflict(&omitted), "{omitted:?}");
+
+    // A race between the preview and the decision is the same conflict at write time.
+    let args = json!({"character_id": id, "based_on": 2, "spec": third});
+    preview(&api, "update_character_spec", args.clone())
+        .await
+        .unwrap();
+    let mut other = spec();
+    other["summary"] = json!("Someone else got there first");
+    api_json(
+        &api,
+        &format!("/api/v1/characters/{id}/specs"),
+        &json!({"based_on": 2, "spec": other}),
+    )
+    .await;
+    let raced = confirmed(&api, "update_character_spec", "race-1", args)
+        .await
+        .unwrap_err();
+    assert!(is_conflict(&raced), "{raced:?}");
+    assert_eq!(
+        count(&api, "character_spec_versions").await,
+        3,
+        "nothing was rebased"
+    );
+
+    // A character with no version takes its first one without based_on.
+    let bare = create_character(&api, json!({"name": "Bare"})).await;
+    let first = preview(
+        &api,
+        "update_character_spec",
+        json!({"character_id": bare, "spec": spec()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["new_version"], 1);
+    assert_eq!(first["diff"]["summary"]["before"], Value::Null);
+    assert_eq!(
+        first["diff"]["elements"]["added"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn update_character_spec_writes_one_version_per_confirmation() {
+    let (api, _llm) = start().await;
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let mut next = spec();
+    next["summary"] = json!("Changed");
+    let args = json!({"character_id": id, "based_on": 1, "spec": next, "note": "n"});
+    let first = confirmed(&api, "update_character_spec", "once", args.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            first["version"].clone(),
+            first["based_on"].clone(),
+            first["replayed"].clone()
+        ),
+        (json!(2), json!(1), json!(false))
+    );
+    let replay = confirmed(&api, "update_character_spec", "once", args.clone())
+        .await
+        .unwrap();
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["version"], 2);
+    assert_eq!(count(&api, "character_spec_versions").await, 2);
+    // The earlier version is untouched.
+    let versions = get_json(&api, &format!("/api/v1/characters/{id}/specs")).await;
+    assert_eq!(versions["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        get_json(&api, &format!("/api/v1/characters/{id}/specs/1")).await["spec"]["summary"],
+        "A lighthouse keeper"
+    );
+}
+
+#[tokio::test]
+async fn decide_output_approves_and_undoes_with_the_current_decision_in_the_preview() {
+    let (api, _llm) = start().await;
+    install_workflow(&api);
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let output = completed_run(&api, 1, Some(json!({"id": id, "spec_version": 1}))).await;
+    let approve = json!({"character_id": id, "output_id": output, "spec_version": 1, "decision": "approved", "note": "lovely"});
+
+    let shown = preview(&api, "decide_output", approve.clone())
+        .await
+        .unwrap();
+    assert_eq!(shown["current_decision"], Value::Null);
+    assert_eq!(
+        shown["resulting_state"],
+        json!({"decision": "approved", "spec_version": 1})
+    );
+    assert_eq!(shown["latest_spec_version"], 1);
+    assert_eq!(
+        shown["headline"],
+        format!("Mark output {output} of 'Mara' approved against spec version 1")
+    );
+    assert_eq!(count(&api, "character_output_decisions").await, 0);
+
+    let written = confirmed(&api, "decide_output", "approve-1", approve.clone())
+        .await
+        .unwrap();
+    assert_eq!(written["decision"], "approved");
+    let replay = confirmed(&api, "decide_output", "approve-1", approve.clone())
+        .await
+        .unwrap();
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["decision_id"], written["decision_id"]);
+    assert_eq!(
+        count(&api, "character_output_decisions").await,
+        1,
+        "one record"
+    );
+
+    let already = preview(&api, "decide_output", approve.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        already.to_string().contains("already approved"),
+        "{already}"
+    );
+
+    let undo =
+        json!({"character_id": id, "output_id": output, "spec_version": 1, "decision": "cleared"});
+    let shown = preview(&api, "decide_output", undo.clone()).await.unwrap();
+    assert_eq!(shown["current_decision"]["decision"], "approved");
+    assert_eq!(shown["current_decision"]["note"], "lovely");
+    assert_eq!(shown["resulting_state"], Value::Null);
+    assert_eq!(
+        shown["headline"],
+        format!("Undo the approved decision (spec version 1) on output {output} of 'Mara'")
+    );
+    confirmed(&api, "decide_output", "undo-1", undo.clone())
+        .await
+        .unwrap();
+    assert!(api
+        .core
+        .characters()
+        .current_state(&id, &output)
+        .await
+        .unwrap()
+        .is_none());
+    // The history keeps both decisions: an undo is a new record, never a delete.
+    assert_eq!(count(&api, "character_output_decisions").await, 2);
+    let nothing = preview(&api, "decide_output", undo).await.unwrap_err();
+    assert!(
+        nothing.to_string().contains("no current decision"),
+        "{nothing}"
+    );
+
+    let missing = preview(
+        &api,
+        "decide_output",
+        json!({"character_id": id, "output_id": "run-nope:0", "spec_version": 1, "decision": "approved"}),
+    )
+    .await;
+    assert!(missing.is_err());
+    let bad_version = preview(
+        &api,
+        "decide_output",
+        json!({"character_id": id, "output_id": output, "spec_version": 9, "decision": "approved"}),
+    )
+    .await;
+    assert!(bad_version.is_err());
+}
+
+#[tokio::test]
+async fn references_are_attached_and_removed_by_confirmation_without_duplicates() {
+    let (api, _llm) = start().await;
+    let id = create_character(&api, json!({"name": "Mara"})).await;
+    let sketch = upload(&api, 7).await;
+    let attach = json!({"character_id": id, "upload_id": sketch, "role": "sketch", "note": "pose"});
+    let tool_attach = tool(&api, "attach_reference");
+    assert_eq!(
+        tool_attach.referenced_uploads(&attach).await.unwrap(),
+        vec![sketch.clone()]
+    );
+
+    let shown = preview(&api, "attach_reference", attach.clone())
+        .await
+        .unwrap();
+    assert_eq!(shown["upload"]["media_type"], "image/png");
+    assert_eq!(shown["active_references"], 0);
+    assert_eq!(count(&api, "character_references").await, 0);
+    let written = confirmed(&api, "attach_reference", "ref-1", attach.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        confirmed(&api, "attach_reference", "ref-1", attach.clone())
+            .await
+            .unwrap()["reference_id"],
+        written["reference_id"]
+    );
+    assert_eq!(count(&api, "character_references").await, 1);
+    let duplicate = preview(&api, "attach_reference", attach.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        duplicate.to_string().contains("already attached"),
+        "{duplicate}"
+    );
+    let as_reference = preview(
+        &api,
+        "attach_reference",
+        json!({"character_id": id, "upload_id": sketch, "role": "reference"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(as_reference["also_attached_as"], json!(["sketch"]));
+    let unknown = preview(
+        &api,
+        "attach_reference",
+        json!({"character_id": id, "upload_id": format!("sha256:{}", "0".repeat(64)), "role": "mask"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        unknown,
+        HarnessError::CharacterUploadNotFound { .. }
+    ));
+
+    let reference_id = written["reference_id"].as_str().unwrap();
+    let remove = json!({"character_id": id, "reference_id": reference_id});
+    let shown = preview(&api, "remove_reference", remove.clone())
+        .await
+        .unwrap();
+    assert_eq!(shown["reference"]["upload_id"], sketch);
+    confirmed(&api, "remove_reference", "rm-1", remove.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        confirmed(&api, "remove_reference", "rm-1", remove.clone())
+            .await
+            .unwrap()["replayed"],
+        true
+    );
+    let gone = preview(&api, "remove_reference", remove).await.unwrap_err();
+    assert!(gone.to_string().contains("already removed"), "{gone}");
+    let missing = preview(
+        &api,
+        "remove_reference",
+        json!({"character_id": id, "reference_id": "charref-nope"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        missing,
+        HarnessError::CharacterReferenceNotFound { .. }
+    ));
+    assert_eq!(
+        count(&api, "character_references").await,
+        1,
+        "soft removal keeps the row"
+    );
+}
+
+fn client(api: &ApiHarness) -> Client {
+    Client::with_base_url(&api.origin).unwrap()
+}
+
+fn message(text: &str, attachments: &[&str]) -> SendAssistantMessageRequest {
+    SendAssistantMessageRequest {
+        content: vec![AssistantChatContent::Text(text.to_owned())],
+        attachments: attachments.iter().map(|id| (*id).to_owned()).collect(),
+    }
+}
+
+#[derive(Default)]
+struct Turn {
+    required: Option<genaimage_api::AssistantConfirmationRequiredEvent>,
+    awaiting: Option<genaimage_api::AssistantAwaitingConfirmationEvent>,
+    tool_results: Vec<genaimage_api::AssistantToolResultEvent>,
+    done: bool,
+}
+
+async fn drain(mut stream: genaimage_api::client::AssistantEventStream) -> Turn {
+    let mut turn = Turn::default();
+    while let Some(event) = stream.next().await {
+        match event.unwrap() {
+            AssistantStreamEvent::ConfirmationRequired(event) => turn.required = Some(event),
+            AssistantStreamEvent::AwaitingConfirmation(event) => turn.awaiting = Some(event),
+            AssistantStreamEvent::ToolResult(event) => turn.tool_results.push(event),
+            AssistantStreamEvent::Done(_) => turn.done = true,
+            AssistantStreamEvent::Error(event) => panic!("assistant failed: {event:?}"),
+            _ => {}
+        }
+    }
+    turn
+}
+
+fn decision(
+    kind: AssistantConfirmationDecisionKind,
+    token: Option<&str>,
+) -> AssistantConfirmationRequest {
+    AssistantConfirmationRequest {
+        decision: kind,
+        arguments: None,
+        reason: None,
+        preview_token: token.map(str::to_owned),
+    }
+}
+
+fn problem_status(error: Error) -> StatusCode {
+    match error {
+        Error::Problem(problem) => StatusCode::from_u16(problem.status).unwrap(),
+        other => panic!("expected a problem, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_sketch_and_a_described_character_become_compact_confirmations() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let sketch = upload(&api, 9).await;
+    let conversation = client
+        .create_assistant_conversation(&CreateAssistantConversationRequest {
+            title: "Character".into(),
+        })
+        .await
+        .unwrap();
+
+    // Turn 1: the user attaches a sketch and describes a character.
+    llm.set_scripts([
+        tool_script(
+            "create",
+            "create_character",
+            json!({"name": "Mara", "spec": spec(), "note": "from the user's description"}),
+        ),
+        text_script("Created Mara."),
+    ]);
+    let turn = drain(
+        client
+            .send_assistant_message(
+                &conversation.id,
+                &message(
+                    "Here is my sketch of Mara, a lighthouse keeper.",
+                    &[&sketch],
+                ),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    let required = turn
+        .required
+        .unwrap_or_else(|| panic!("no confirmation: {:?}", turn.tool_results));
+    assert_eq!(required.tier, AssistantConfirmationTier::Compact);
+    assert_eq!(
+        turn.awaiting.unwrap().tier,
+        AssistantConfirmationTier::Compact
+    );
+    assert_eq!(required.preview.as_ref().unwrap()["spec_version"], 1);
+    assert_eq!(
+        count(&api, "characters").await,
+        0,
+        "nothing is written before the tap"
+    );
+
+    // The model was told about the sketch, never given its pixels.
+    let requests = llm.recorded_requests();
+    let wire = requests[0].to_string();
+    assert!(
+        wire.contains(&sketch),
+        "the model is told the upload id: {wire}"
+    );
+    assert!(wire.contains("image/png"));
+    assert!(
+        !wire.contains("image_url"),
+        "no image bytes reach the text role"
+    );
+
+    // Reload: the pending compact confirmation is still compact and pending.
+    let reloaded = client
+        .assistant_tool_calls(&conversation.id, &AssistantToolAuditQuery::default())
+        .await
+        .unwrap();
+    let pending = reloaded
+        .tool_calls
+        .iter()
+        .find(|record| record.decision == "pending")
+        .unwrap();
+    assert_eq!(
+        pending.confirmation_tier,
+        Some(AssistantConfirmationTier::Compact)
+    );
+    assert_eq!(pending.confirmation_status.as_deref(), Some("pending"));
+    let detail = client
+        .assistant_conversation(&conversation.id, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(detail.messages[0].attachments.len(), 1);
+    assert_eq!(detail.messages[0].attachments[0].upload_id, sketch);
+
+    // A stale token is refused and nothing is written.
+    let stale = client
+        .decide_assistant_confirmation(
+            &conversation.id,
+            &required.confirmation_id,
+            &decision(
+                AssistantConfirmationDecisionKind::Confirm,
+                Some(&"0".repeat(64)),
+            ),
+        )
+        .await
+        .err()
+        .expect("stale token");
+    assert_eq!(problem_status(stale), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(count(&api, "characters").await, 0);
+
+    // The one-tap confirmation writes the character and its first version.
+    let turn = drain(
+        client
+            .decide_assistant_confirmation(
+                &conversation.id,
+                &required.confirmation_id,
+                &decision(
+                    AssistantConfirmationDecisionKind::Confirm,
+                    Some(&required.preview_token),
+                ),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(turn.done);
+    let created = turn.tool_results[0].result.clone().unwrap();
+    let character_id = created["character_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (
+            count(&api, "characters").await,
+            count(&api, "character_spec_versions").await
+        ),
+        (1, 1)
+    );
+    let again = client
+        .decide_assistant_confirmation(
+            &conversation.id,
+            &required.confirmation_id,
+            &decision(
+                AssistantConfirmationDecisionKind::Confirm,
+                Some(&required.preview_token),
+            ),
+        )
+        .await
+        .err()
+        .expect("a decision is single-use");
+    assert_eq!(problem_status(again), StatusCode::CONFLICT);
+    assert_eq!(count(&api, "characters").await, 1);
+
+    // Turn 2: the assistant proposes attaching the sketch the user gave.
+    llm.set_scripts([
+        tool_script(
+            "attach",
+            "attach_reference",
+            json!({"character_id": character_id, "upload_id": sketch, "role": "sketch"}),
+        ),
+        text_script("Attached."),
+    ]);
+    let turn = drain(
+        client
+            .send_assistant_message(
+                &conversation.id,
+                &message("Attach the sketch to Mara.", &[]),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    let required = turn.required.expect("attach_reference is confirmed");
+    assert_eq!(required.tier, AssistantConfirmationTier::Compact);
+    assert_eq!(
+        required.preview.as_ref().unwrap()["upload"]["upload_id"],
+        sketch
+    );
+    let turn = drain(
+        client
+            .decide_assistant_confirmation(
+                &conversation.id,
+                &required.confirmation_id,
+                &decision(
+                    AssistantConfirmationDecisionKind::Confirm,
+                    Some(&required.preview_token),
+                ),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(turn.done);
+    assert_eq!(count(&api, "character_references").await, 1);
+    let audit = client
+        .assistant_tool_calls(&conversation.id, &AssistantToolAuditQuery::default())
+        .await
+        .unwrap();
+    assert!(audit
+        .tool_calls
+        .iter()
+        .filter(|record| record.confirmation_id.is_some())
+        .all(|record| record.confirmation_tier == Some(AssistantConfirmationTier::Compact)));
+    assert!(audit
+        .tool_calls
+        .iter()
+        .any(|record| record.confirmation_status.as_deref() == Some("succeeded")));
+}
+
+#[tokio::test]
+async fn an_unattached_upload_is_refused_before_a_preview_and_writes_nothing() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let character = create_character(&api, json!({"name": "Mara"})).await;
+    let attached = upload(&api, 10).await;
+    let stranger = upload(&api, 11).await;
+    let conversation = client
+        .create_assistant_conversation(&CreateAssistantConversationRequest {
+            title: "Uploads".into(),
+        })
+        .await
+        .unwrap();
+    let elsewhere = client
+        .create_assistant_conversation(&CreateAssistantConversationRequest {
+            title: "Elsewhere".into(),
+        })
+        .await
+        .unwrap();
+    llm.set_scripts([text_script("fine")]);
+    drain(
+        client
+            .send_assistant_message(&elsewhere.id, &message("their image", &[&stranger]))
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    for (label, upload_id) in [
+        (
+            "never attached anywhere",
+            format!("sha256:{}", "a".repeat(64)),
+        ),
+        ("attached in another conversation", stranger.clone()),
+    ] {
+        llm.set_scripts([
+            tool_script(
+                "attach",
+                "attach_reference",
+                json!({"character_id": character, "upload_id": upload_id, "role": "sketch"}),
+            ),
+            text_script("sorry"),
+        ]);
+        let turn = drain(
+            client
+                .send_assistant_message(&conversation.id, &message(label, &[&attached]))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(turn.required.is_none(), "{label}: no confirmation card");
+        assert!(turn.awaiting.is_none() && turn.done, "{label}");
+        let refusal = &turn.tool_results[0];
+        assert!(!refusal.ok, "{label}");
+        let error = refusal.error.as_deref().unwrap();
+        assert!(
+            error.contains("not attached by the user in this conversation"),
+            "{error}"
+        );
+        assert!(error.contains("nothing was done"), "{error}");
+    }
+    assert_eq!(count(&api, "character_references").await, 0);
+    assert_eq!(count(&api, "assistant_tool_confirmations").await, 0);
+
+    // The user's own attachment goes through.
+    llm.set_scripts([
+        tool_script(
+            "attach",
+            "attach_reference",
+            json!({"character_id": character, "upload_id": attached, "role": "reference"}),
+        ),
+        text_script("attached"),
+    ]);
+    let turn = drain(
+        client
+            .send_assistant_message(&conversation.id, &message("use mine", &[]))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(turn.required.is_some());
+
+    // Replacement arguments cannot swap in an image the user did not attach.
+    let required = turn.required.unwrap();
+    let swapped = client
+        .preview_assistant_confirmation(
+            &conversation.id,
+            &required.confirmation_id,
+            &AssistantConfirmationPreviewRequest {
+                arguments: json!({"character_id": character, "upload_id": stranger, "role": "reference"}),
+            },
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(problem_status(swapped), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(count(&api, "character_references").await, 0);
+}
+
+#[tokio::test]
+async fn messages_validate_their_attachments_before_anything_is_stored() {
+    let (api, _llm) = start().await;
+    let client = client(&api);
+    let conversation = client
+        .create_assistant_conversation(&CreateAssistantConversationRequest {
+            title: "Bad".into(),
+        })
+        .await
+        .unwrap();
+    let real = upload(&api, 12).await;
+    let nine: Vec<String> = (0..9).map(|index| format!("sha256:{index:064}")).collect();
+    let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+    for (label, attachments) in [
+        (
+            "unknown",
+            vec![format!("sha256:{}", "b".repeat(64)).as_str().to_owned()],
+        ),
+        ("a path", vec!["/etc/passwd".to_owned()]),
+        ("repeated", vec![real.clone(), real.clone()]),
+        ("too many", nine.iter().map(|id| (*id).to_owned()).collect()),
+    ] {
+        let refs: Vec<&str> = attachments.iter().map(String::as_str).collect();
+        let error = client
+            .send_assistant_message(&conversation.id, &message("hi", &refs))
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{label} must be refused"));
+        assert_eq!(problem_status(error), StatusCode::BAD_REQUEST, "{label}");
+    }
+    let detail = client
+        .assistant_conversation(&conversation.id, &Default::default())
+        .await
+        .unwrap();
+    assert!(
+        detail.messages.is_empty(),
+        "a refused message stores nothing"
+    );
+}
+
+async fn install_image_workflow(api: &ApiHarness) -> String {
+    install_workflow(api);
+    let manifest_path = api.core.config().workflows.join("contract.genaimage.json");
+    let graph_path = api.core.config().workflows.join("workflow.api.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["parameters"]["source_image"] = json!({
+        "node": "3", "input": "source_image", "kind": "image_upload", "required": false,
+        "widget": "file"
+    });
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let mut graph: Value = serde_json::from_slice(&std::fs::read(&graph_path).unwrap()).unwrap();
+    graph["3"]["inputs"]["source_image"] = json!("existing.png");
+    std::fs::write(&graph_path, serde_json::to_vec_pretty(&graph).unwrap()).unwrap();
+    api.core
+        .load_workflow_by_id("contract-workflow")
+        .unwrap()
+        .unwrap()
+        .revision()
+}
+
+#[tokio::test]
+async fn a_run_image_parameter_must_be_an_upload_the_user_attached_here() {
+    let (api, llm) = start().await;
+    let revision = install_image_workflow(&api).await;
+    let client = client(&api);
+    let mine = upload(&api, 13).await;
+    let theirs = upload(&api, 14).await;
+    let conversation = client
+        .create_assistant_conversation(&CreateAssistantConversationRequest {
+            title: "Runs".into(),
+        })
+        .await
+        .unwrap();
+    let run = |upload: &str| {
+        json!({
+            "workflow_id": "contract-workflow",
+            "workflow_revision": revision,
+            "preset": "fast",
+            "parameters": {"seed": 1, "source_image": upload}
+        })
+    };
+
+    // propose_run, which never submits, is held to the same rule as submit_run.
+    for (tool_name, id) in [("propose_run", "p1"), ("submit_run", "s1")] {
+        llm.set_scripts([
+            tool_script(id, tool_name, run(&theirs)),
+            text_script("refused"),
+        ]);
+        let turn = drain(
+            client
+                .send_assistant_message(
+                    &conversation.id,
+                    &message(&format!("{tool_name} with an image"), &[&mine]),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            turn.required.is_none(),
+            "{tool_name}: no card for an unattached image"
+        );
+        let result = &turn.tool_results[0];
+        assert!(!result.ok, "{tool_name}");
+        assert!(
+            result
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("not attached by the user in this conversation"),
+            "{tool_name}: {result:?}"
+        );
+    }
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 0);
+
+    llm.set_scripts([
+        tool_script("p2", "propose_run", run(&mine)),
+        text_script("ok"),
+    ]);
+    let turn = drain(
+        client
+            .send_assistant_message(&conversation.id, &message("now mine", &[]))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(turn.tool_results[0].ok, "{:?}", turn.tool_results[0]);
+
+    // A run is still a full-tier confirmation.
+    llm.set_scripts([
+        tool_script("s2", "submit_run", run(&mine)),
+        text_script("ok"),
+    ]);
+    let turn = drain(
+        client
+            .send_assistant_message(&conversation.id, &message("submit it", &[]))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(turn.required.unwrap().tier, AssistantConfirmationTier::Full);
+    assert_eq!(turn.awaiting.unwrap().tier, AssistantConfirmationTier::Full);
+}
+
+#[tokio::test]
+async fn a_pending_spec_edit_goes_stale_when_the_character_moves_on() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let id = create_character(&api, json!({"name": "Mara", "spec": spec()})).await;
+    let mut proposed = spec();
+    proposed["summary"] = json!("Proposed by the assistant");
+    let conversation = client
+        .create_assistant_conversation(&CreateAssistantConversationRequest {
+            title: "Stale".into(),
+        })
+        .await
+        .unwrap();
+    llm.set_scripts([
+        tool_script(
+            "update",
+            "update_character_spec",
+            json!({"character_id": id, "based_on": 1, "spec": proposed}),
+        ),
+        text_script("updated"),
+    ]);
+    let turn = drain(
+        client
+            .send_assistant_message(&conversation.id, &message("tighten the summary", &[]))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let required = turn.required.unwrap();
+    assert_eq!(required.tier, AssistantConfirmationTier::Compact);
+    assert_eq!(required.preview.as_ref().unwrap()["new_version"], 2);
+
+    // The user edits the character elsewhere while the card is open.
+    let mut theirs = spec();
+    theirs["summary"] = json!("Edited on the character page");
+    api_json(
+        &api,
+        &format!("/api/v1/characters/{id}/specs"),
+        &json!({"based_on": 1, "spec": theirs}),
+    )
+    .await;
+    let error = client
+        .decide_assistant_confirmation(
+            &conversation.id,
+            &required.confirmation_id,
+            &decision(
+                AssistantConfirmationDecisionKind::Confirm,
+                Some(&required.preview_token),
+            ),
+        )
+        .await
+        .err()
+        .expect("the preview no longer applies");
+    assert_eq!(problem_status(error), StatusCode::CONFLICT);
+    assert_eq!(
+        count(&api, "character_spec_versions").await,
+        2,
+        "nothing was rebased or written"
+    );
+    let pending = client
+        .assistant_tool_calls(&conversation.id, &AssistantToolAuditQuery::default())
+        .await
+        .unwrap();
+    assert!(pending
+        .tool_calls
+        .iter()
+        .any(|record| record.confirmation_status.as_deref() == Some("pending")));
+}
+
+#[tokio::test]
+async fn a_spec_near_the_size_limit_is_previewed_and_written_in_full() {
+    let (api, _llm) = start().await;
+    let elements: Vec<Value> = (0..50)
+        .map(|index| {
+            json!({
+                "id": format!("part-{index}"), "category": "other",
+                "description": "d".repeat(1000), "requirement": "flexible"
+            })
+        })
+        .collect();
+    let big = json!({
+        "summary": "s".repeat(2000), "elements": elements,
+        "style_notes": "n".repeat(4000)
+    });
+    let arguments = json!({"name": "Large", "spec": big});
+    let shown = preview(&api, "create_character", arguments.clone())
+        .await
+        .unwrap();
+    let wire = serde_json::to_vec(&shown).unwrap().len();
+    assert!(
+        wire < 1024 * 1024,
+        "{wire} bytes fit the 1 MiB decision body limit"
+    );
+    confirmed(&api, "create_character", "large-1", arguments)
+        .await
+        .unwrap();
+    let id = get_json(&api, "/api/v1/characters").await["characters"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let stored = get_json(&api, &format!("/api/v1/characters/{id}/specs/1")).await;
+    assert_eq!(stored["spec"]["elements"].as_array().unwrap().len(), 50);
+    assert_eq!(stored["spec"]["summary"].as_str().unwrap().len(), 2000);
+
+    // Over the whole-spec bound, the tool says so and writes nothing.
+    let mut too_big = big;
+    for index in 50..60 {
+        too_big["elements"].as_array_mut().unwrap().push(json!({
+            "id": format!("part-{index}"), "category": "other",
+            "description": "d".repeat(1000), "requirement": "flexible"
+        }));
+    }
+    let error = preview(
+        &api,
+        "update_character_spec",
+        json!({"character_id": id, "based_on": 1, "spec": too_big}),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("bytes"), "{error}");
+    assert_eq!(count(&api, "character_spec_versions").await, 1);
+}
