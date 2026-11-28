@@ -197,10 +197,137 @@ export function asCancelPreview(value: unknown): CancelPreview | undefined {
   };
 }
 
+export type CardCopy = {
+  eyebrow: string;
+  title: string;
+  notDone: string;
+  pending: string;
+  confirm: string;
+  busy: string;
+  replacement: string;
+  changed: string;
+  rejected: string;
+  expired: string;
+  unknown: string;
+  failed: string;
+  dismiss: string;
+  editTitle: string;
+  rejectTitle: string;
+  rejectNote: string;
+};
+
+type CompactWording = {
+  title: string;
+  confirm: string;
+  busy: string;
+  noun: string;
+  nothing: string;
+  failed: string;
+  unknown: string;
+};
+
+const COMPACT_WORDING: Record<string, CompactWording> = {
+  create_character: {
+    title: 'Create character',
+    confirm: 'Create',
+    busy: 'Creating character…',
+    noun: 'character was created',
+    nothing: 'Not created.',
+    failed: 'Creating the character failed.',
+    unknown:
+      'The character may or may not have been created. Check the character list before proposing it again.',
+  },
+  update_character_spec: {
+    title: 'Save spec version',
+    confirm: 'Save version',
+    busy: 'Saving spec version…',
+    noun: 'spec version was saved',
+    nothing: 'Not saved.',
+    failed: 'Saving the spec version failed.',
+    unknown:
+      'The spec version may or may not have been saved. Check the character’s versions before proposing it again.',
+  },
+  decide_output: {
+    title: 'Record decision',
+    confirm: 'Record decision',
+    busy: 'Recording decision…',
+    noun: 'decision was recorded',
+    nothing: 'Not recorded.',
+    failed: 'Recording the decision failed.',
+    unknown:
+      'The decision may or may not have been recorded. Check the output’s current decision before proposing it again.',
+  },
+  attach_reference: {
+    title: 'Attach reference',
+    confirm: 'Attach reference',
+    busy: 'Attaching reference…',
+    noun: 'reference was attached',
+    nothing: 'Not attached.',
+    failed: 'Attaching the reference failed.',
+    unknown:
+      'The reference may or may not have been attached. Check the character’s references before proposing it again.',
+  },
+  remove_reference: {
+    title: 'Remove reference',
+    confirm: 'Remove reference',
+    busy: 'Removing reference…',
+    noun: 'reference was removed',
+    nothing: 'Not removed.',
+    failed: 'Removing the reference failed.',
+    unknown:
+      'The reference may or may not have been removed. Check the character’s references before proposing it again.',
+  },
+};
+
+export const isCompactTool = (tool: string) => tool in COMPACT_WORDING;
+
+const DECISION_WORDING: Record<string, { title: string; confirm: string }> = {
+  approved: { title: 'Record decision', confirm: 'Approve' },
+  rejected: { title: 'Record decision', confirm: 'Reject' },
+  cleared: { title: 'Undo decision', confirm: 'Undo decision' },
+};
+
+function compactCopy(tool: string, decision: string | undefined): CardCopy {
+  const wording = { ...COMPACT_WORDING[tool] };
+  const decided = decision ? DECISION_WORDING[decision] : undefined;
+  if (tool === 'decide_output' && decided) Object.assign(wording, decided);
+  return {
+    eyebrow: 'Character confirmation',
+    title: wording.title,
+    notDone: wording.nothing,
+    pending: `Nothing has been written. Review the proposal before confirming.`,
+    confirm: wording.confirm,
+    busy: wording.busy,
+    replacement: 'Confirm replacement preview',
+    changed:
+      'The proposal changed since it was shown. The replacement preview below has a fresh token and must be explicitly confirmed. Nothing has been written by this change.',
+    rejected: `Dismissed. Nothing was written.`,
+    expired: `Expired. Nothing was written.`,
+    unknown: `Outcome unknown. ${wording.unknown} This is not shown as success.`,
+    failed: wording.failed,
+    dismiss: 'Dismiss',
+    editTitle: 'Edit proposed arguments',
+    rejectTitle: 'Dismiss proposal',
+    rejectNote:
+      'Dismissing leaves the confirmation decided and writes nothing.',
+  };
+}
+
 /** The wording of a confirmation card, by the tool it confirms. */
-export function toolCopy(tool: string) {
+export function toolCopy(tool: string, args?: unknown): CardCopy {
+  if (isCompactTool(tool))
+    return compactCopy(tool, text(asRecord(args)?.decision));
+  const shared = {
+    busy: 'Submitting…',
+    failed: 'The invocation failed.',
+    dismiss: 'Reject',
+    editTitle: 'Edit proposed run arguments',
+    rejectTitle: 'Reject proposed run',
+  };
   if (tool === 'cancel_run')
     return {
+      ...shared,
+      busy: 'Requesting cancellation…',
       eyebrow: 'Cancellation confirmation',
       title: 'Cancel run',
       notDone: 'Not cancelled.',
@@ -214,8 +341,11 @@ export function toolCopy(tool: string) {
       expired: 'Expired. No cancellation was requested.',
       unknown:
         'Outcome unknown — check the run status in Jobs. The cancellation may or may not have been sent, and this is not shown as success.',
+      rejectNote:
+        'Rejecting leaves the confirmation decided and does not cancel the run.',
     };
   return {
+    ...shared,
     eyebrow: 'Run confirmation',
     title: tool,
     notDone: 'Not submitted.',
@@ -228,7 +358,190 @@ export function toolCopy(tool: string) {
     expired: 'Expired. The run was not submitted.',
     unknown:
       'Outcome unknown — check Jobs / reconcile. This is not shown as success.',
+    rejectNote:
+      'Rejecting leaves the confirmation decided and does not submit a run.',
   };
+}
+
+export type CompactRow = { label: string; value: string };
+
+export type CompactPreview = {
+  headline?: string;
+  undoable: boolean;
+  rows: CompactRow[];
+};
+
+const display = (value: unknown) =>
+  value === undefined || value === null
+    ? undefined
+    : typeof value === 'string'
+      ? value
+      : formatExactJson(value, 0);
+
+function rowsOf(...pairs: [string, unknown][]): CompactRow[] {
+  return pairs.flatMap(([label, value]): CompactRow[] => {
+    const shown = display(value);
+    return shown === undefined ? [] : [{ label, value: shown }];
+  });
+}
+
+function sectionRows(label: string, section: unknown): CompactRow[] {
+  const record = asRecord(section);
+  if (!record) return [];
+  const count = (key: string) =>
+    Array.isArray(record[key]) ? record[key].length : 0;
+  const parts = [
+    count('added') && `+${count('added')} added`,
+    count('removed') && `-${count('removed')} removed`,
+    count('changed') && `~${count('changed')} changed`,
+    record.reordered === true && 'reordered',
+  ].filter(Boolean);
+  const rows = parts.length ? [{ label, value: parts.join(', ') }] : [];
+  if (record.reordered === true && Array.isArray(record.order_after))
+    rows.push({
+      label: `${label} order after`,
+      value: record.order_after.map(String).join(', '),
+    });
+  return rows;
+}
+
+function beforeAfter(label: string, change: unknown): CompactRow[] {
+  const record = asRecord(change);
+  if (!record) return [];
+  return [
+    {
+      label,
+      value: `${display(record.before) ?? '(none)'} → ${display(record.after) ?? '(none)'}`,
+    },
+  ];
+}
+
+function decisionState(value: unknown) {
+  const record = asRecord(value);
+  const decision = text(record?.decision);
+  if (!record || !decision) return '(none)';
+  const version = exact(record.spec_version);
+  return `${decision}${version ? ` against spec version ${version}` : ''}`;
+}
+
+/** The key fields of a compact tool's preview, in review order. */
+export function compactPreview(tool: string, value: unknown): CompactPreview {
+  const record = asRecord(value);
+  const headline = text(record?.headline);
+  const undoable = record?.undoable === true;
+  if (!record) return { headline, undoable, rows: [] };
+  const upload = asRecord(record.upload);
+  const reference = asRecord(record.reference);
+  const output = asRecord(record.output);
+  const diff = asRecord(record.diff);
+  const rows: Record<string, () => CompactRow[]> = {
+    create_character: () =>
+      rowsOf(
+        ['Name', record.name],
+        [
+          'Spec version',
+          record.spec_version === null ? 'no spec' : record.spec_version,
+        ],
+        ['Note', record.note],
+      ),
+    update_character_spec: () => [
+      ...rowsOf(
+        ['Character', record.character_name],
+        ['Based on version', record.based_on],
+        ['Latest version', record.latest],
+        ['New version', record.new_version],
+        ['Note', record.note],
+      ),
+      ...(diff?.unchanged === true
+        ? [{ label: 'Changes', value: 'none' }]
+        : [
+            ...beforeAfter('Summary', diff?.summary),
+            ...beforeAfter('Style notes', diff?.style_notes),
+            ...sectionRows('Elements', diff?.elements),
+            ...sectionRows('Palette', diff?.palette),
+            ...sectionRows('Views', diff?.views),
+          ]),
+    ],
+    decide_output: () =>
+      rowsOf(
+        ['Character', record.character_name],
+        ['Output', output?.output_id],
+        ['Current decision', decisionState(record.current_decision)],
+        ['Resulting state', decisionState(record.resulting_state)],
+        ['Latest spec version', record.latest_spec_version],
+        ['Note', record.note],
+      ),
+    attach_reference: () =>
+      rowsOf(
+        ['Character', record.character_name],
+        ['Upload', upload?.upload_id],
+        ['Media type', upload?.media_type],
+        ['Role', record.role],
+        ['Note', record.note],
+        [
+          'Already attached as',
+          Array.isArray(record.also_attached_as) &&
+          record.also_attached_as.length
+            ? record.also_attached_as.join(', ')
+            : undefined,
+        ],
+        [
+          'Active references',
+          record.active_references === undefined
+            ? undefined
+            : `${display(record.active_references)} of ${display(record.max_active_references) ?? '?'}`,
+        ],
+      ),
+    remove_reference: () =>
+      rowsOf(
+        ['Character', record.character_name],
+        ['Reference', reference?.reference_id],
+        ['Upload', reference?.upload_id],
+        ['Role', reference?.role],
+        ['Effect', record.effect],
+      ),
+  };
+  return { headline, undoable, rows: rows[tool]?.() ?? [] };
+}
+
+/** What a compact tool's result says was written; undefined when it says nothing. */
+export function compactSuccess(
+  tool: string,
+  result: unknown,
+  preview: unknown,
+): string | undefined {
+  const record = asRecord(result);
+  if (!record) return;
+  const name = text(asRecord(preview)?.character_name);
+  const character = name ?? text(record.character_id) ?? 'the character';
+  const version = exact(record.version ?? record.spec_version);
+  const replayed =
+    record.replayed === true
+      ? ' This confirmation had already been applied; nothing new was written.'
+      : '';
+  const output = text(record.output_id);
+  const decision = text(record.decision);
+  const reference = text(record.reference_id);
+  const message: Record<string, string | undefined> = {
+    create_character: `Created character ${text(record.name) ?? ''} (${text(record.character_id) ?? 'unknown id'})${version ? ` with spec version ${version}` : ' without a spec'}.`,
+    update_character_spec: version
+      ? `Saved spec version ${version} of ${character}${exact(record.based_on) ? `, based on version ${exact(record.based_on)}` : ''}.`
+      : undefined,
+    decide_output:
+      output && decision
+        ? decision === 'cleared'
+          ? `Undid the decision on output ${output} (spec version ${version ?? 'unknown'}).`
+          : `${decision === 'approved' ? 'Approved' : 'Rejected'} output ${output} against spec version ${version ?? 'unknown'}.`
+        : undefined,
+    attach_reference: reference
+      ? `Attached ${text(record.role) ?? ''} reference ${reference} (upload ${text(record.upload_id) ?? 'unknown'}) to ${character}.`
+      : undefined,
+    remove_reference: reference
+      ? `Removed reference ${reference} from ${character}. Its history is kept.`
+      : undefined,
+  };
+  const said = message[tool];
+  return said ? `${said.replace(/\s+/g, ' ')}${replayed}` : undefined;
 }
 
 export const CANCELLATION_REQUESTED =
