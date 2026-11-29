@@ -342,3 +342,48 @@ it('only the newest five result cards fetch; older ones link to the run', async 
   );
   expect(list.mock.calls.length).toBeLessThanOrEqual(7);
 });
+
+it('refetches an empty cache when a card remounts after the run completed unseen', async () => {
+  const list = vi
+    .spyOn(api, 'listOutputs')
+    .mockResolvedValueOnce({ outputs: [], next_cursor: null } as never)
+    .mockResolvedValue({
+      outputs: [{ id: 'out-late', run_id: 'run-z' }],
+      next_cursor: null,
+    } as never);
+  const first = card('submit_run', { run_id: 'run-z', status: 'queued' });
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+  first.unmount();
+  card('submit_run', { run_id: 'run-z', status: 'queued' });
+  await waitFor(() => expect(screen.getAllByRole('img')).toHaveLength(1));
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it('applies only the latest response for a run', async () => {
+  const { fetchRunOutputs, runOutputs } = await import('./run-outputs');
+  const { get } = await import('svelte/store');
+  let slow!: (value: never) => void;
+  vi.spyOn(api, 'listOutputs')
+    .mockImplementationOnce(() => new Promise((resolve) => (slow = resolve)))
+    .mockResolvedValueOnce({
+      outputs: [{ id: 'new', run_id: 'run-r' }],
+      next_cursor: null,
+    } as never);
+  const older = fetchRunOutputs('run-r');
+  await fetchRunOutputs('run-r', true);
+  slow({ outputs: [], next_cursor: null } as never);
+  await older;
+  expect(get(runOutputs)['run-r']).toEqual([{ id: 'new', runId: 'run-r' }]);
+});
+
+it('warns that an ambiguously failed send may already have been received', async () => {
+  vi.spyOn(api, 'sendAssistantMessage').mockRejectedValue(
+    new Error('network down'),
+  );
+  await start();
+  await userEvent.type(screen.getByLabelText('Message'), 'Hello');
+  await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect(
+    (await screen.findAllByText(/may already have been received/)).length,
+  ).toBeGreaterThan(0);
+});

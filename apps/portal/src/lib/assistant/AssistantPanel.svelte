@@ -470,6 +470,7 @@
     let cancelled = false;
     let protocolError = false;
     let definitiveRejection = false;
+    let accepted = false;
     let submittedUserMessageId: string | undefined;
     try {
       const stream = await api.sendAssistantMessage(
@@ -480,6 +481,7 @@
         },
         { signal: controller.signal },
       );
+      accepted = true;
       draft = '';
       clearAttachments();
       for await (const frame of stream) {
@@ -588,8 +590,8 @@
           definitiveRejection = true;
           streamNotice = conflict;
         } else if (
-          error instanceof ApiProblemError ||
-          error instanceof ApiHttpError
+          (error instanceof ApiProblemError || error instanceof ApiHttpError) &&
+          error.status < 500
         ) {
           definitiveRejection = true;
           problem = asProblem(error, 'Could not send the message');
@@ -614,8 +616,10 @@
               ? streamNotice
               : cancelled
                 ? 'The reply was stopped before completion.'
-                : streamNotice ||
-                  'The response was interrupted before a terminal event arrived.';
+                : !accepted
+                  ? `${streamNotice ? `${streamNotice} ` : ''}The message may already have been received. Check the conversation before sending it again.`
+                  : streamNotice ||
+                    'The response was interrupted before a terminal event arrived.';
             streamNotice = interruptedNotice;
             updateAssistant(assistantId, (item) => ({
               ...item,
