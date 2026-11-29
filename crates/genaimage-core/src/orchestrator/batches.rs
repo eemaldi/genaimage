@@ -10,9 +10,10 @@ use crate::{
     batch::{
         item_submission, item_view, summarise, BatchCounts, BatchItemIssue, BatchItemView,
         BatchListEntry, BatchPlan, BatchRequest, BatchSweep, BatchView, InheritedInput,
-        ItemSubmission, PlannedItem, BATCH_PARAMETER_BYTES_CAP, BATCH_PREVIEW_BYTES_CAP,
-        MAX_REPORTED_INVALID_ITEMS,
+        ItemSubmission, PlannedItem, PlannedProfile, BATCH_PARAMETER_BYTES_CAP,
+        BATCH_PREVIEW_BYTES_CAP, MAX_REPORTED_INVALID_ITEMS,
     },
+    checkpoint_profiles::LayeredBindings,
     persistence::{BatchRecord, BatchReservation, NewBatch, NewBatchItem},
 };
 
@@ -159,6 +160,13 @@ impl Harness {
             )));
         }
         let expanded = request.expand()?;
+        if let Some(link) = &request.character {
+            self.repository
+                .as_async()
+                .verify_character_link(link.clone())
+                .await?;
+        }
+        let layered = self.layer_batch(&loaded, request, &expanded).await?;
         let mut bytes = 0_usize;
         for (parameters, _) in &expanded {
             bytes = bytes.saturating_add(serde_json::to_vec(parameters)?.len());
@@ -172,9 +180,19 @@ impl Harness {
         let mut inherited_inputs = Vec::new();
         let mut preview_bytes = 0_usize;
         let (mut invalid, mut reported) = (0, Vec::new());
-        for (index, (parameters, sweep_values)) in expanded.into_iter().enumerate() {
+        let checkpoint_profile = layered
+            .iter()
+            .find_map(|layered| layered.profile.as_ref())
+            .map(|profile| PlannedProfile {
+                id: profile.id.clone(),
+                revision: profile.revision.clone(),
+                ignored: profile.ignored.clone(),
+            });
+        for (index, ((parameters, sweep_values), layered)) in
+            expanded.into_iter().zip(layered).enumerate()
+        {
             let (errors, _) = self
-                .check_api_bindings(&loaded, request.preset.as_deref(), &parameters)
+                .check_api_bindings(&loaded, request.preset.as_deref(), &layered.overrides)
                 .await?;
             if !errors.is_empty() {
                 invalid += 1;
@@ -184,8 +202,21 @@ impl Harness {
                 continue;
             }
             let effective_parameters = loaded
-                .bind(request.preset.as_deref(), &parameters)?
+                .bind(request.preset.as_deref(), &layered.overrides)?
                 .parameters;
+            let no_profile_values = BTreeMap::new();
+            let value_sources = loaded
+                .effective_values(
+                    request.preset.as_deref(),
+                    layered
+                        .profile
+                        .as_ref()
+                        .map_or(&no_profile_values, |profile| &profile.values),
+                    &parameters,
+                )?
+                .into_iter()
+                .map(|value| (value.parameter, value.source))
+                .collect();
             for values in [&parameters, &sweep_values, &effective_parameters] {
                 preview_bytes = preview_bytes.saturating_add(serde_json::to_vec(values)?.len());
             }
@@ -194,7 +225,7 @@ impl Harness {
             }
             if index == 0 {
                 inherited_inputs = loaded
-                    .inherited_inputs(request.preset.as_deref(), &parameters)?
+                    .inherited_inputs(request.preset.as_deref(), &layered.overrides)?
                     .map(|(name, definition, value)| InheritedInput {
                         parameter: name.to_owned(),
                         node: definition.node.clone(),
@@ -212,6 +243,7 @@ impl Harness {
                 parameters,
                 sweep_values,
                 effective_parameters,
+                value_sources,
             });
         }
         if invalid > 0 {
@@ -224,9 +256,46 @@ impl Harness {
             workflow_revision: loaded.revision(),
             max_items: request.max_items,
             inherited_inputs,
+            checkpoint_profile,
+            character: request.character.clone(),
             items,
         };
         Ok((loaded, plan))
+    }
+
+    /// Layers the named checkpoint profile beneath each item's values, as a
+    /// single run would. A swept checkpoint is matched per item. A profile that
+    /// changed since review, or that does not list an item's checkpoint,
+    /// refuses the whole batch before anything is written.
+    async fn layer_batch(
+        &self,
+        loaded: &LoadedWorkflow,
+        request: &BatchRequest,
+        expanded: &[crate::batch::ExpandedItem],
+    ) -> Result<Vec<LayeredBindings>> {
+        let (harness, loaded, request) = (self.clone(), loaded.clone(), request.clone());
+        let items: Vec<_> = expanded
+            .iter()
+            .map(|(parameters, _)| parameters.clone())
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            items
+                .iter()
+                .map(|parameters| {
+                    harness.layer_bindings(
+                        &loaded,
+                        request.preset.as_deref(),
+                        request.checkpoint_profile.as_deref(),
+                        request.checkpoint_profile_revision.as_deref(),
+                        parameters,
+                    )
+                })
+                .collect()
+        })
+        .await
+        .map_err(|error| {
+            HarnessError::Workflow(format!("checkpoint profile lookup failed: {error}"))
+        })?
     }
 
     /// Reserves the key and records the batch and all its items atomically.
@@ -432,9 +501,9 @@ impl Harness {
                 parameters: serde_json::from_value(parameters)?,
                 version: None,
                 workflow_revision: Some(request.workflow_revision.clone()),
-                checkpoint_profile: None,
-                checkpoint_profile_revision: None,
-                character: None,
+                checkpoint_profile: request.checkpoint_profile.clone(),
+                checkpoint_profile_revision: request.checkpoint_profile_revision.clone(),
+                character: request.character.clone(),
             };
             let link = BatchLink {
                 batch_id: id.to_owned(),
@@ -460,6 +529,12 @@ impl Harness {
                 Err(HarnessError::WorkflowChanged) => {
                     return Ok(Some(
                         "The workflow changed after the batch was reviewed, so this item was not submitted."
+                            .to_owned(),
+                    ))
+                }
+                Err(HarnessError::CheckpointProfileChanged) => {
+                    return Ok(Some(
+                        "The checkpoint profile changed after the batch was reviewed, so this item was not submitted."
                             .to_owned(),
                     ))
                 }

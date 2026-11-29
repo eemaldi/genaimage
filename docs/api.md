@@ -44,8 +44,13 @@ Rules that clients must keep, because the server enforces them:
   `POST /runs`. The link is verified before anything is written (404 and no run
   otherwise), recorded in the run, `preflight.json` and the manifest, copied by
   a re-run and shown in run details and lists. It never changes what is
-  generated. Batches carry no link, and a `character` field on a batch is a
-  422.
+  generated. A batch carries the same optional `character`,
+  `checkpoint_profile` and `checkpoint_profile_revision` fields, validated
+  before anything is written (404 unknown character or spec version, 409
+  changed profile, 400 a revision without its profile) and applied to every item
+  run, so each item records them in its provenance and manifest and appears in
+  `GET /characters/{id}/runs` and the character's outputs. A batch preview
+  names the profile pin and character and gives every item's `value_sources`.
 - Mutating browser requests need a same-origin `Origin`; there is no CORS.
 
 ## Characters

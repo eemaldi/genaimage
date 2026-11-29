@@ -172,7 +172,7 @@ export interface paths {
         /** @description List batches, newest first, with their state and item counts. */
         get: operations["batches_list"];
         put?: never;
-        /** @description Validate every item against the pinned revision, then record the batch and its items atomically and return 202 with the batch. Items are submitted afterwards, one at a time, each as an ordinary run keyed `{batch id}:{index}`. A failed item does not stop later ones. An ambiguous item becomes `outcome_unknown` and is reconciled, never resubmitted. Repeating the same key and body returns 200 with the batch and resumes items that have no run; a different body with the same key is a 409. The key space is separate from the runs API. */
+        /** @description Validate every item against the pinned revision, then record the batch and its items atomically and return 202 with the batch. Items are submitted afterwards, one at a time, each as an ordinary run keyed `{batch id}:{index}`. A failed item does not stop later ones. An ambiguous item becomes `outcome_unknown` and is reconciled, never resubmitted. Repeating the same key and body returns 200 with the batch and resumes items that have no run; a different body with the same key is a 409. The key space is separate from the runs API. A `character` link and a `checkpoint_profile` apply to every item run and are recorded in each run's provenance and manifest; they are validated before anything is written. */
         post: operations["batches_submit"];
         delete?: never;
         options?: never;
@@ -190,7 +190,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Expand a batch and validate every item against the pinned workflow revision without submitting anything or contacting ComfyUI. A grid is the cartesian product with parameter names sorted and the last name varying fastest. The server limit on items is `max_items_cap`. An invalid item rejects the whole batch (422 `urn:genaimage:problem:batch-items-invalid`, listing at most 20 items by index). Graph inputs that binding leaves untouched are listed once as `inherited_inputs`, because every item shares them. A preview whose values would exceed 16 MiB is rejected as `batch-too-large`. */
+        /** @description Expand a batch and validate every item against the pinned workflow revision without submitting anything or contacting ComfyUI. A grid is the cartesian product with parameter names sorted and the last name varying fastest. The server limit on items is `max_items_cap`. An invalid item rejects the whole batch (422 `urn:genaimage:problem:batch-items-invalid`, listing at most 20 items by index). Graph inputs that binding leaves untouched are listed once as `inherited_inputs`, because every item shares them. A preview whose values would exceed 16 MiB is rejected as `batch-too-large`. A named `checkpoint_profile` is layered beneath the preset and explicit values per item, as for a single run; the response names its revision and the `value_sources` of every item. A `character` link is verified (404 if unknown); a profile that changed since `checkpoint_profile_revision` is a 409. */
         post: operations["batches_preview"];
         delete?: never;
         options?: never;
@@ -1449,7 +1449,10 @@ export interface components {
         };
         /** @description One item as it would be submitted. Nothing has been sent. */
         BatchPreviewItem: {
-            /** @description The values the run will record: preset, explicit values and workflow defaults. */
+            /**
+             * @description The values the run will record: preset, checkpoint profile, explicit
+             *     values and workflow defaults.
+             */
             effective_parameters: {
                 [key: string]: unknown;
             };
@@ -1462,8 +1465,17 @@ export interface components {
             sweep_values: {
                 [key: string]: unknown;
             };
+            /**
+             * @description Where each parameter's value comes from; shared and swept explicit
+             *     values are `user`.
+             */
+            value_sources: {
+                [key: string]: components["schemas"]["WorkflowValueSource"];
+            };
         };
         BatchPreviewResponse: {
+            character?: null | components["schemas"]["CharacterLink"];
+            checkpoint_profile?: null | components["schemas"]["BatchProfilePin"];
             /**
              * @description Graph inputs left untouched by binding, not submitted values. Every item
              *     sets the same parameters, so they are the same for all items.
@@ -1477,7 +1489,17 @@ export interface components {
             max_items_cap: number;
             workflow_revision: string;
         };
+        /** @description The checkpoint profile a batch applies, as resolved when it was reviewed. */
+        BatchProfilePin: {
+            id: string;
+            /** @description Profile values naming parameters the workflow lacks; not applied. */
+            ignored?: string[];
+            revision: string;
+        };
         BatchResponse: {
+            character?: null | components["schemas"]["CharacterLink"];
+            checkpoint_profile?: string | null;
+            checkpoint_profile_revision?: string | null;
             counts: components["schemas"]["BatchCounts"];
             /** Format: date-time */
             created_at: string;
@@ -2457,6 +2479,18 @@ export interface components {
          *     item becomes an ordinary run. Used by both preview and submission.
          */
         SubmitBatchRequest: {
+            character?: null | components["schemas"]["CharacterLink"];
+            /**
+             * @description A checkpoint profile to layer beneath the preset and explicit values,
+             *     exactly as for a single run. Never implied; a swept checkpoint is
+             *     matched per item.
+             */
+            checkpoint_profile?: string | null;
+            /**
+             * @description Revision of the reviewed profile; valid only with `checkpoint_profile`.
+             *     A changed profile is refused with 409 and nothing is written.
+             */
+            checkpoint_profile_revision?: string | null;
             /**
              * @description The largest item count the caller accepts. The request is rejected, never
              *     truncated, if the sweep expands to more items than this or than the
@@ -4255,7 +4289,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Workflow revision mismatch, workflow ID declared by several manifests or idempotency key conflict */
+            /** @description Workflow or checkpoint profile revision mismatch, workflow ID declared by several manifests or idempotency key conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4457,7 +4491,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Workflow revision mismatch or workflow ID declared by several manifests */
+            /** @description Workflow or checkpoint profile revision mismatch, or workflow ID declared by several manifests */
             409: {
                 headers: {
                     [name: string]: unknown;

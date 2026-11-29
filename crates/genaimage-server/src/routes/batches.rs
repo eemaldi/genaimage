@@ -16,7 +16,8 @@ use genaimage_core::{
         SeedSweep, BATCH_ITEM_CAP,
     },
     orchestrator::{BatchCreation, RunObserver},
-    Harness,
+    workflow::ValueSource,
+    CharacterLink, Harness,
 };
 
 use super::{
@@ -29,7 +30,7 @@ use crate::{AppState, Problem};
     post, path = "/batches/preview",
     operation_id = "batches_preview",
     tag = "batches",
-    description = "Expand a batch and validate every item against the pinned workflow revision without submitting anything or contacting ComfyUI. A grid is the cartesian product with parameter names sorted and the last name varying fastest. The server limit on items is `max_items_cap`. An invalid item rejects the whole batch (422 `urn:genaimage:problem:batch-items-invalid`, listing at most 20 items by index). Graph inputs that binding leaves untouched are listed once as `inherited_inputs`, because every item shares them. A preview whose values would exceed 16 MiB is rejected as `batch-too-large`.",
+    description = "Expand a batch and validate every item against the pinned workflow revision without submitting anything or contacting ComfyUI. A grid is the cartesian product with parameter names sorted and the last name varying fastest. The server limit on items is `max_items_cap`. An invalid item rejects the whole batch (422 `urn:genaimage:problem:batch-items-invalid`, listing at most 20 items by index). Graph inputs that binding leaves untouched are listed once as `inherited_inputs`, because every item shares them. A preview whose values would exceed 16 MiB is rejected as `batch-too-large`. A named `checkpoint_profile` is layered beneath the preset and explicit values per item, as for a single run; the response names its revision and the `value_sources` of every item. A `character` link is verified (404 if unknown); a profile that changed since `checkpoint_profile_revision` is a 409.",
     request_body = api::SubmitBatchRequest,
     responses(
         (status = 200, body = api::BatchPreviewResponse),
@@ -37,7 +38,7 @@ use crate::{AppState, Problem};
         (status = 403, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 408, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Workflow revision mismatch or workflow ID declared by several manifests", body = api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Workflow or checkpoint profile revision mismatch, or workflow ID declared by several manifests", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 413, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 415, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 421, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
@@ -61,6 +62,12 @@ pub(super) async fn preview(
         max_items: plan.max_items,
         max_items_cap: BATCH_ITEM_CAP,
         workflow_revision: plan.workflow_revision,
+        checkpoint_profile: plan.checkpoint_profile.map(|profile| api::BatchProfilePin {
+            id: profile.id,
+            revision: profile.revision,
+            ignored: profile.ignored,
+        }),
+        character: plan.character.map(api_link),
         inherited_inputs: plan
             .inherited_inputs
             .into_iter()
@@ -74,6 +81,11 @@ pub(super) async fn preview(
                 parameters: item.parameters,
                 sweep_values: item.sweep_values,
                 effective_parameters: item.effective_parameters,
+                value_sources: item
+                    .value_sources
+                    .into_iter()
+                    .map(|(name, source)| (name, api_source(source)))
+                    .collect(),
             })
             .collect(),
     }))
@@ -83,7 +95,7 @@ pub(super) async fn preview(
     post, path = "/batches",
     operation_id = "batches_submit",
     tag = "batches",
-    description = "Validate every item against the pinned revision, then record the batch and its items atomically and return 202 with the batch. Items are submitted afterwards, one at a time, each as an ordinary run keyed `{batch id}:{index}`. A failed item does not stop later ones. An ambiguous item becomes `outcome_unknown` and is reconciled, never resubmitted. Repeating the same key and body returns 200 with the batch and resumes items that have no run; a different body with the same key is a 409. The key space is separate from the runs API.",
+    description = "Validate every item against the pinned revision, then record the batch and its items atomically and return 202 with the batch. Items are submitted afterwards, one at a time, each as an ordinary run keyed `{batch id}:{index}`. A failed item does not stop later ones. An ambiguous item becomes `outcome_unknown` and is reconciled, never resubmitted. Repeating the same key and body returns 200 with the batch and resumes items that have no run; a different body with the same key is a 409. The key space is separate from the runs API. A `character` link and a `checkpoint_profile` apply to every item run and are recorded in each run's provenance and manifest; they are validated before anything is written.",
     params(("Idempotency-Key" = String, Header, description = "Required unique key, 1–128 visible ASCII characters excluding commas")),
     request_body = api::SubmitBatchRequest,
     responses(
@@ -93,7 +105,7 @@ pub(super) async fn preview(
         (status = 403, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 408, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Workflow revision mismatch, workflow ID declared by several manifests or idempotency key conflict", body = api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Workflow or checkpoint profile revision mismatch, workflow ID declared by several manifests or idempotency key conflict", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 413, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 415, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
         (status = 421, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
@@ -285,7 +297,29 @@ fn core_request(
             api::BatchSweep::Grid(grid) => BatchSweep::Grid(grid.axes),
         },
         max_items: body.max_items,
+        checkpoint_profile: body.checkpoint_profile,
+        checkpoint_profile_revision: body.checkpoint_profile_revision,
+        character: body.character.map(|link| CharacterLink {
+            id: link.id,
+            spec_version: link.spec_version,
+        }),
     })
+}
+
+fn api_link(link: CharacterLink) -> api::CharacterLink {
+    api::CharacterLink {
+        id: link.id,
+        spec_version: link.spec_version,
+    }
+}
+
+fn api_source(source: ValueSource) -> api::WorkflowValueSource {
+    match source {
+        ValueSource::Default => api::WorkflowValueSource::Default,
+        ValueSource::CheckpointProfile => api::WorkflowValueSource::CheckpointProfile,
+        ValueSource::Preset => api::WorkflowValueSource::Preset,
+        ValueSource::User => api::WorkflowValueSource::User,
+    }
 }
 
 /// A batch as recorded, with whether its key was replayed and whether a driver
@@ -393,6 +427,9 @@ fn batch_response(batch: genaimage_core::batch::BatchView) -> api::BatchResponse
             }),
         },
         max_items: batch.request.max_items,
+        checkpoint_profile: batch.request.checkpoint_profile,
+        checkpoint_profile_revision: batch.request.checkpoint_profile_revision,
+        character: batch.request.character.map(api_link),
         items: batch.items.into_iter().map(item_response).collect(),
     }
 }

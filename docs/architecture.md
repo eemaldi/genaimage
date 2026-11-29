@@ -740,6 +740,24 @@ The request body is shared by preview and submission. `workflow_revision` and
 }
 ```
 
+A batch may also name `checkpoint_profile` with its `checkpoint_profile_revision`
+and a `character` link `{id, spec_version}`, with the rules of a single run. All
+three are omitted from the canonical request when absent, so the fingerprint of
+an unlinked batch is byte-identical to what it was before links existed. The
+character link is verified, and the profile is layered beneath the preset and
+explicit values with `layer_bindings` for each item (a swept checkpoint is
+matched per item), before anything is written; a changed profile revision is a
+409, an unknown character a 404, a revision without a profile a 400, and a
+profile that does not list an item's checkpoint a 422. Each item run then
+carries the profile and the link through the ordinary keyed run path, so they
+are recorded in `preflight.json`, the run manifest and the run record, and the
+runs show in the character's run and output queries. If the profile changes
+between review and the driver reaching an item, the driver stops with that
+reason and the remaining items are `not_submitted`. The preview adds the
+profile pin, the character and a `value_sources` map per item (`default`,
+`checkpoint_profile`, `preset` or `user`). No migration is needed: the link is
+part of the stored request and each run records it in its own columns.
+
 `sweep` is exactly one of `{"seeds": {"parameter": "<seed parameter>", "values":
 [...]}}`, an explicit list for a parameter of kind `seed`, or `{"grid":
 {"<parameter>": [v1, v2, ...], ...}}`. A grid is the cartesian product in a
