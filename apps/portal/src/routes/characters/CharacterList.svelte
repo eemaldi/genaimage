@@ -13,7 +13,7 @@
 
   type Character = components['schemas']['CharacterResponse'];
   const pageSize = 25;
-  const keys = createKeys();
+  const keys = createKeys('character:create');
   let characters = $state.raw<Character[]>([]);
   let cursor = $state<string | null>();
   let loading = $state(true);

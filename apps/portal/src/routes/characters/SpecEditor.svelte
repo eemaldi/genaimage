@@ -4,7 +4,7 @@
   import Select from '../../lib/ui/Select.svelte';
   import {
     categories,
-    nextElementId,
+    derivedElementIds,
     requirements,
     views,
     type Draft,
@@ -23,12 +23,19 @@
 
   function addElement() {
     draft.elements.push({
-      id: nextElementId(draft, 'other'),
+      id: '',
       category: 'other',
       description: '',
       requirement: 'mandatory',
     });
   }
+  // Elements that are still new follow their description; saved ones never move.
+  $effect(() => {
+    const ids = derivedElementIds(draft.elements);
+    draft.elements.forEach((element, index) => {
+      if (!element.fixed && element.id !== ids[index]) element.id = ids[index];
+    });
+  });
   function toggleView(value: (typeof views)[number]['value'], on: boolean) {
     draft.views = on
       ? [...draft.views, value]
@@ -70,12 +77,6 @@
           bind:value={element.requirement}
           options={requirements.map(({ value, label }) => ({ value, label }))}
         />
-        <Input
-          label={`Element ${index + 1} ID`}
-          bind:value={element.id}
-          error={problems[`element.${index}.id`]}
-          maxlength={48}
-        />
       </div>
       <Input
         label={`Element ${index + 1} description`}
@@ -84,6 +85,28 @@
         rows={2}
         error={problems[`element.${index}.description`]}
       />
+      <p class="element-id">
+        ID: <code>{element.id}</code>
+        {element.fixed ? '(kept for good)' : '(follows the description)'}
+      </p>
+      {#if problems[`element.${index}.id`]}<p class="ui-field-error">
+          {problems[`element.${index}.id`]}
+        </p>{/if}
+      <details open={!!problems[`element.${index}.id`]}>
+        <summary>Advanced</summary>
+        <Input
+          label={`Element ${index + 1} ID`}
+          bind:value={
+            () => element.id,
+            (id) => {
+              element.id = id;
+              element.fixed = true;
+            }
+          }
+          hint="Changing the ID by hand stops it following the description. Never change the ID of a saved element."
+          maxlength={48}
+        />
+      </details>
       <Button
         aria-label={`Remove element ${index + 1}`}
         onclick={() => (draft.elements = removeAt(draft.elements, index))}
@@ -197,6 +220,10 @@
   .row :global(.ui-field) {
     flex: 1 1 12rem;
     width: auto;
+  }
+  .element-id {
+    margin: 0;
+    color: var(--muted);
   }
   .hint {
     margin: 0;

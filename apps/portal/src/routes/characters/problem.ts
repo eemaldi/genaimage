@@ -10,9 +10,15 @@ export function toProblem(failure: unknown, title: string): Problem {
       };
 }
 
-/** A problem response is a definitive answer; anything else may still have been recorded. */
+/**
+ * Only a 4xx problem proves the request was refused. A 5xx answer, a dropped
+ * connection or a timeout may still have been recorded, so the key is kept.
+ */
 export const isDefinitive = (failure: unknown) =>
-  failure instanceof ApiProblemError;
+  failure instanceof ApiProblemError &&
+  typeof failure.status === 'number' &&
+  failure.status >= 400 &&
+  failure.status < 500;
 
 export const dateTime = (value: string) =>
   new Intl.DateTimeFormat('en-GB', {

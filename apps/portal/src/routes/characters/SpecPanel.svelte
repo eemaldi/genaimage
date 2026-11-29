@@ -34,7 +34,7 @@
     saved: (version: SpecVersion) => void;
   } = $props();
 
-  const keys = createKeys();
+  const keys = createKeys(`${untrack(() => character.id)}:spec`);
   const emptySpec = toSpec(emptyDraft());
   let base = $state.raw<SpecVersion | undefined>(untrack(() => latest));
   let draft = $state<Draft>(untrack(() => toDraft(latest?.spec ?? emptySpec)));

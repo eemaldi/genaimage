@@ -9,6 +9,8 @@ export function startPolling<T>(options: {
   done: (value: T) => boolean;
   onValue: (value: T) => void;
   onError: (failure: unknown) => void;
+  /** Called once the run of failures has stopped the loop. */
+  onGiveUp?: () => void;
   first?: number;
   max?: number;
   maxFailures?: number;
@@ -38,6 +40,7 @@ export function startPolling<T>(options: {
       options.onError(failure);
       if (++failures < maxFailures)
         timer = setTimeout(() => void tick(), delay);
+      else options.onGiveUp?.();
     } finally {
       running = false;
     }

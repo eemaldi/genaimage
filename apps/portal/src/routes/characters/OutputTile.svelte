@@ -35,7 +35,7 @@
     vary?: (output: Output) => void;
   } = $props();
 
-  const keys = createKeys();
+  const keys = createKeys(`${characterId}:decision:${output.id}`);
   let loaded = $state<Decision | null | undefined>();
   let problem = $state<Problem>();
   let busy = $state(false);

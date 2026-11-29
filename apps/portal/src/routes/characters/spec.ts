@@ -36,9 +36,12 @@ export const requirementLabel = (value: Requirement) =>
 export const viewLabel = (value: View) =>
   views.find((item) => item.value === value)?.label ?? value;
 
+/** An editor element. `fixed` marks an ID that must no longer follow the description. */
+export type DraftElement = SpecElement & { fixed?: boolean };
+
 export type Draft = {
   summary: string;
-  elements: SpecElement[];
+  elements: DraftElement[];
   palette: { name: string; hex: string; role: string }[];
   views: View[];
   style_notes: string;
@@ -55,7 +58,11 @@ export const emptyDraft = (): Draft => ({
 export function toDraft(spec: Spec): Draft {
   return {
     summary: spec.summary,
-    elements: (spec.elements ?? []).map((element) => ({ ...element })),
+    // Every element of a saved version keeps its ID for good.
+    elements: (spec.elements ?? []).map((element) => ({
+      ...element,
+      fixed: true,
+    })),
     palette: (spec.palette ?? []).map((entry) => ({
       name: entry.name,
       hex: entry.hex ?? '',
@@ -70,7 +77,14 @@ export function toDraft(spec: Spec): Draft {
 export function toSpec(draft: Draft): Spec {
   return {
     summary: draft.summary,
-    elements: draft.elements.map((element) => ({ ...element })),
+    elements: draft.elements.map(
+      ({ id, category, description, requirement }) => ({
+        id,
+        category,
+        description,
+        requirement,
+      }),
+    ),
     palette: draft.palette.map((entry) => ({
       name: entry.name,
       ...(entry.hex ? { hex: entry.hex } : {}),
@@ -85,7 +99,8 @@ export function sameSpec(left: Spec, right: Spec): boolean {
   return diffSpecs(left, right).length === 0;
 }
 
-const slug = /^[a-z0-9_-]{1,48}$/;
+const slug = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const idMaxBytes = 48;
 const hex = /^#[0-9a-fA-F]{6}$/;
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
@@ -105,7 +120,7 @@ export function draftProblems(draft: Draft): Problems {
   draft.elements.forEach((element, index) => {
     if (!slug.test(element.id))
       found[`element.${index}.id`] =
-        'Use 1 to 48 lowercase letters, digits, hyphens or underscores.';
+        'Use 1 to 48 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.';
     else if (seen.has(element.id))
       found[`element.${index}.id`] = 'This ID is used by another element.';
     seen.add(element.id);
@@ -128,12 +143,47 @@ export function draftProblems(draft: Draft): Problems {
   return found;
 }
 
-export function nextElementId(draft: Draft, category: Category): string {
-  const taken = new Set(draft.elements.map(({ id }) => id));
-  for (let n = 1; ; n++) {
-    const id = `${category}-${n}`;
-    if (!taken.has(id)) return id;
-  }
+const idWords = 4;
+
+/** A readable slug of a description: ASCII words only, never more than `idWords` of them. */
+export function slugOf(text: string): string {
+  return text
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, idWords)
+    .join('-');
+}
+
+const withinBytes = (id: string, room: number) =>
+  id.slice(0, room).replace(/[-_]+$/, '');
+
+/**
+ * IDs for the elements that still follow their description: the category plus a
+ * short slug of it, unique within the spec. A fixed element keeps its ID, and
+ * the result depends only on the elements before it, so it never oscillates.
+ */
+export function derivedElementIds(elements: readonly DraftElement[]): string[] {
+  const taken = new Set(
+    elements.filter(({ fixed }) => fixed).map(({ id }) => id),
+  );
+  return elements.map((element) => {
+    if (element.fixed) return element.id;
+    const base = withinBytes(
+      [element.category, slugOf(element.description)].filter(Boolean).join('-'),
+      idMaxBytes,
+    );
+    let id = base;
+    for (let n = 2; taken.has(id); n++) {
+      const suffix = `-${n}`;
+      id = withinBytes(base, idMaxBytes - suffix.length) + suffix;
+    }
+    taken.add(id);
+    return id;
+  });
 }
 
 export type Change = {
@@ -144,6 +194,11 @@ export type Change = {
   after?: string;
 };
 
+const elementLabel = (element: SpecElement) => {
+  const text = element.description.trim().replace(/\s+/g, ' ');
+  const short = text.length > 60 ? `${text.slice(0, 59)}…` : text;
+  return short ? `${short} (${element.id})` : element.id;
+};
 const describeElement = (element: SpecElement) =>
   `${requirementLabel(element.requirement)} · ${element.category} · ${element.description}`;
 const describeColour = (entry: PaletteEntry) =>
@@ -168,14 +223,14 @@ export function diffSpecs(before: Spec, after: Spec): Change[] {
       changes.push({
         area: 'element',
         kind: 'added',
-        label: id,
+        label: elementLabel(element),
         after: describeElement(element),
       });
     else if (describeElement(old) !== describeElement(element))
       changes.push({
         area: 'element',
         kind: 'changed',
-        label: id,
+        label: elementLabel(element),
         before: describeElement(old),
         after: describeElement(element),
       });
@@ -185,7 +240,7 @@ export function diffSpecs(before: Spec, after: Spec): Change[] {
       changes.push({
         area: 'element',
         kind: 'removed',
-        label: id,
+        label: elementLabel(element),
         before: describeElement(element),
       });
   const oldColours = new Map((before.palette ?? []).map((e) => [e.name, e]));

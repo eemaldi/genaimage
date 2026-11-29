@@ -18,7 +18,7 @@
 
   const uid = $props.id();
   const pageSize = 50;
-  const keys = createKeys();
+  const keys = createKeys(`${characterId}:reference`);
   const roles: { value: Role; label: string }[] = [
     { value: 'reference', label: 'Reference: a look to match' },
     { value: 'sketch', label: 'Sketch: a drawing to develop' },

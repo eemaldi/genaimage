@@ -3,7 +3,7 @@ import {
   diffSpecs,
   draftProblems,
   emptyDraft,
-  nextElementId,
+  derivedElementIds,
   sameSpec,
   toDraft,
   toSpec,
@@ -90,7 +90,7 @@ test('reports the first problems the server would also reject', () => {
   expect(draftProblems(draft)).toEqual({
     summary: 'Enter a summary.',
     'element.0.id':
-      'Use 1 to 48 lowercase letters, digits, hyphens or underscores.',
+      'Use 1 to 48 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.',
     'element.0.description': 'Describe this element.',
     'element.2.id': 'This ID is used by another element.',
     'palette.0.name': 'Name this colour.',
@@ -98,13 +98,57 @@ test('reports the first problems the server would also reject', () => {
   });
 });
 
-test('suggests an unused element ID', () => {
+test('derives unique, stable, valid element IDs', () => {
   const draft = toDraft(base);
-  draft.elements.push({
-    id: 'clothing-1',
-    category: 'clothing',
-    description: 'x',
-    requirement: 'flexible',
+  const element = (
+    category: 'clothing' | 'other',
+    description: string,
+    fixed = false,
+  ) => ({
+    id: '',
+    category,
+    description,
+    requirement: 'flexible' as const,
+    fixed,
   });
-  expect(nextElementId(draft, 'clothing')).toBe('clothing-2');
+  draft.elements = [
+    {
+      ...element('clothing', 'Crimson hooded coat', true),
+      id: 'clothing-crimson-hooded-coat',
+    },
+    element('clothing', 'Crimson hooded coat!'),
+    element('clothing', 'Crimson hooded coat?'),
+    element('other', ''),
+    element('other', 'Ünïcode ☃ tøken ' + 'long '.repeat(30)),
+  ];
+  const ids = derivedElementIds(draft.elements);
+  expect(ids.slice(0, 4)).toEqual([
+    'clothing-crimson-hooded-coat',
+    'clothing-crimson-hooded-coat-2',
+    'clothing-crimson-hooded-coat-3',
+    'other',
+  ]);
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const id of ids) expect(id).toMatch(/^[a-z0-9][a-z0-9_-]{0,47}$/);
+  // Changing a description never moves a fixed ID.
+  draft.elements[0].description = 'Something else';
+  expect(derivedElementIds(draft.elements)[0]).toBe(
+    'clothing-crimson-hooded-coat',
+  );
+});
+
+test('labels diff entries with the description and the ID', () => {
+  const spec = (description: string) => ({
+    ...base,
+    elements: [
+      {
+        id: 'hat',
+        category: 'clothing' as const,
+        description,
+        requirement: 'mandatory' as const,
+      },
+    ],
+  });
+  const [added] = diffSpecs({ ...base, elements: [] }, spec('A tall hat'));
+  expect(added.label).toBe('A tall hat (hat)');
 });
