@@ -246,7 +246,7 @@ permitted.
 ### Setup wizard
 
 The portal's first-run setup wizard (`#/setup`) opens automatically on the
-dashboard when `GET /api/v1/setup/status` reports `needs_setup`. You can dismiss
+home chat when `GET /api/v1/setup/status` reports `needs_setup`. You can dismiss
 it (remembered per browser only, per set of blocking reasons) and reopen it from
 the Setup link in the navigation. Its steps are: detect services, test ComfyUI,
 choose the LLM endpoint and text and optional vision model from the installed

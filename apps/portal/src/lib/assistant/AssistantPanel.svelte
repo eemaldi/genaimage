@@ -54,7 +54,7 @@
   type Attachment = {
     uploadId: string;
     name: string;
-    previewUrl: string;
+    file: File;
   };
   const maxAttachments = 8;
   let attachments = $state.raw<Attachment[]>([]);
@@ -83,7 +83,6 @@
       );
   });
   onDestroy(() => {
-    for (const { previewUrl } of attachments) URL.revokeObjectURL(previewUrl);
     lifecycle.abort();
     streamController?.abort();
     generation++;
@@ -181,15 +180,25 @@
   }
 
   function clearAttachments() {
-    for (const { previewUrl } of attachments) URL.revokeObjectURL(previewUrl);
     attachments = [];
     attachProblem = undefined;
   }
 
   function removeAttachment(uploadId: string) {
-    const removed = attachments.find((item) => item.uploadId === uploadId);
-    if (removed) URL.revokeObjectURL(removed.previewUrl);
     attachments = attachments.filter((item) => item.uploadId !== uploadId);
+  }
+
+  // A canvas keeps the preview inside the page's content security policy.
+  function drawPreview(canvas: HTMLCanvasElement, file: File) {
+    if (typeof createImageBitmap !== 'function') return;
+    void createImageBitmap(file)
+      .then((bitmap) => {
+        canvas.getContext('2d')?.drawImage(bitmap, 0, 0, 32, 32);
+        bitmap.close();
+      })
+      .catch(() => {
+        /* The chip still names the file without a preview. */
+      });
   }
 
   async function attachFiles(
@@ -217,7 +226,7 @@
             {
               uploadId: upload.upload_id,
               name: upload.original_filename || file.name,
-              previewUrl: URL.createObjectURL(file),
+              file,
             },
           ];
         } catch (error) {
@@ -885,12 +894,12 @@
           <ul class="attachment-chips" aria-label="Attached images">
             {#each attachments as attachment (attachment.uploadId)}
               <li>
-                <img
-                  src={attachment.previewUrl}
-                  alt=""
+                <canvas
                   width="32"
                   height="32"
-                />
+                  aria-hidden="true"
+                  use:drawPreview={attachment.file}
+                ></canvas>
                 <span>{attachment.name}</span>
                 <button
                   type="button"
@@ -1110,7 +1119,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-control);
   }
-  .attachment-chips img {
+  .attachment-chips canvas {
     inline-size: 2rem;
     block-size: 2rem;
     object-fit: cover;

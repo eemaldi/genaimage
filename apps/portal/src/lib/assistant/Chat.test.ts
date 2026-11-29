@@ -76,7 +76,12 @@ it('bounds the grid and links to all outputs', () => {
       .getByRole('link', { name: 'Show all in gallery' })
       .getAttribute('href'),
   ).toBe('#/runs/run-1');
-  expect(galleryHref([...rows(1), ...rows(1, 'run-2')])).toBe('#/gallery');
+  expect(
+    galleryHref([
+      { id: 'a', runId: 'run-1' },
+      { id: 'b', runId: 'run-2' },
+    ]),
+  ).toBe('#/gallery');
 });
 
 it('shows no images for runs the backend has not completed or for failed tools', () => {
@@ -123,8 +128,6 @@ async function start() {
 }
 
 it('attaches an uploaded image as a removable chip and sends its id', async () => {
-  URL.createObjectURL = vi.fn(() => 'blob:preview');
-  URL.revokeObjectURL = vi.fn();
   vi.spyOn(api, 'upload').mockResolvedValue({
     upload_id: 'sha256:abc',
     original_filename: 'pose.png',
