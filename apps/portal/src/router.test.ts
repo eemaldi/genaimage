@@ -4,6 +4,8 @@ import Dashboard from './routes/dashboard/Page.svelte';
 import Generate from './routes/generate/Page.svelte';
 import Jobs from './routes/jobs/Page.svelte';
 import Gallery from './routes/gallery/Page.svelte';
+import Characters from './routes/characters/Page.svelte';
+import CharacterDetail from './routes/characters/Detail.svelte';
 import Assistant from './routes/assistant/Page.svelte';
 import Diagnostics from './routes/diagnostics/Page.svelte';
 import Models from './routes/models/Page.svelte';
@@ -28,6 +30,7 @@ describe('hash routing', () => {
     ['#/generate', Generate],
     ['#/jobs', Jobs],
     ['#/gallery', Gallery],
+    ['#/characters', Characters],
     ['#/workflows', Workflows],
     ['#/assistant', Assistant],
     ['#/diagnostics', Diagnostics],
@@ -35,6 +38,13 @@ describe('hash routing', () => {
     ['#/settings', Settings],
   ])('registers %s', (hash, component) => {
     expect(matchHash(hash).component).toBe(component);
+  });
+
+  it('routes a character page and decodes its ID', () => {
+    const route = matchHash('#/characters/char-1');
+    expect(route.component).toBe(CharacterDetail);
+    expect(route.params).toEqual({ id: 'char-1' });
+    expect(matchHash('#/characters/a/b').component).not.toBe(CharacterDetail);
   });
 
   it('decodes detail parameters independently of query strings', () => {

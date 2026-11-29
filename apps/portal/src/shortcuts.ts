@@ -3,6 +3,7 @@ export const sections = [
   { path: '/generate', label: 'Generate', key: 'g' },
   { path: '/jobs', label: 'Jobs', key: 'j' },
   { path: '/gallery', label: 'Gallery', key: 'a' },
+  { path: '/characters', label: 'Characters', key: 'c' },
   { path: '/workflows', label: 'Workflows', key: 'w' },
   { path: '/assistant', label: 'Assistant' },
   { path: '/models', label: 'Models' },

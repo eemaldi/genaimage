@@ -147,6 +147,42 @@ export type WorkflowImportRequest = JsonBody<
 export type WorkflowImportConfirmRequest = JsonBody<
   Operation<'/api/v1/workflows/import/confirm', 'post'>
 >;
+export type CharacterListQuery = Params<'/api/v1/characters', 'get'>['query'];
+export type CharacterSpecListQuery = Params<
+  '/api/v1/characters/{id}/specs',
+  'get'
+>['query'];
+export type CharacterReferenceQuery = Params<
+  '/api/v1/characters/{id}/references',
+  'get'
+>['query'];
+export type CharacterDecisionQuery = Params<
+  '/api/v1/characters/{id}/decisions',
+  'get'
+>['query'];
+export type CharacterOutputQuery = Params<
+  '/api/v1/characters/{id}/outputs',
+  'get'
+>['query'];
+export type CharacterRunQuery = Params<
+  '/api/v1/characters/{id}/runs',
+  'get'
+>['query'];
+export type CreateCharacterRequest = JsonBody<
+  Operation<'/api/v1/characters', 'post'>
+>;
+export type CreateSpecRequest = JsonBody<
+  Operation<'/api/v1/characters/{id}/specs', 'post'>
+>;
+export type AddReferenceRequest = JsonBody<
+  Operation<'/api/v1/characters/{id}/references', 'post'>
+>;
+export type RecordDecisionRequest = JsonBody<
+  Operation<'/api/v1/characters/{id}/decisions', 'post'>
+>;
+export type SpecReviewRequest = JsonBody<
+  Operation<'/api/v1/outputs/{id}/spec-review', 'post'>
+>;
 export type SettingsPatch = JsonBody<Operation<'/api/v1/settings', 'put'>>;
 export type PromptAssistRequest = JsonBody<
   Operation<'/api/v1/assistant/prompt', 'post'>
@@ -724,14 +760,25 @@ export function createApiClient(
     validateWorkflow: async (
       id: string,
       body: WorkflowValidationRequest,
-      options?: RequestOptions & { exactNumbers?: boolean },
+      options?: RequestOptions & {
+        exactNumbers?: boolean;
+        /** Read effective values with their wire spelling, so `7.0` stays `7.0`. */
+        exactResponse?: boolean;
+      },
     ) => {
-      if (options?.exactNumbers) requireExactNumberReads();
-      return json('post', '/api/v1/workflows/{id}/validate', {
-        ...options,
-        path: { id },
-        body,
-      });
+      if (options?.exactNumbers || options?.exactResponse)
+        requireExactNumberReads();
+      return json(
+        'post',
+        '/api/v1/workflows/{id}/validate',
+        { ...options, path: { id }, body },
+        options?.exactResponse
+          ? (response) =>
+              readExactIntegers(response, true) as Promise<
+                components['schemas']['WorkflowValidationResponse']
+              >
+          : undefined,
+      );
     },
     listRuns: (query?: RunQuery, options?: RequestOptions) =>
       json('get', '/api/v1/runs', { ...options, query }),
@@ -875,6 +922,133 @@ export function createApiClient(
       json('post', '/api/v1/uploads', { ...options, files: { file } }),
     getUpload: (id: string, options?: RequestOptions) =>
       json('get', '/api/v1/uploads/{id}', { ...options, path: { id } }),
+    listCharacters: (query?: CharacterListQuery, options?: RequestOptions) =>
+      json('get', '/api/v1/characters', { ...options, query }),
+    getCharacter: (id: string, options?: RequestOptions) =>
+      json('get', '/api/v1/characters/{id}', { ...options, path: { id } }),
+    /** One POST per reviewed request: a retry re-sends the same body with the same key. */
+    createCharacter: (
+      body: CreateCharacterRequest,
+      idempotencyKey: string,
+      options?: RequestOptions,
+    ) =>
+      json('post', '/api/v1/characters', {
+        ...options,
+        body,
+        header: { 'Idempotency-Key': idempotencyKey },
+      }),
+    listCharacterSpecs: (
+      id: string,
+      query?: CharacterSpecListQuery,
+      options?: RequestOptions,
+    ) =>
+      json('get', '/api/v1/characters/{id}/specs', {
+        ...options,
+        path: { id },
+        query,
+      }),
+    getCharacterSpec: (id: string, version: number, options?: RequestOptions) =>
+      json('get', '/api/v1/characters/{id}/specs/{version}', {
+        ...options,
+        path: { id, version },
+      }),
+    createCharacterSpec: (
+      id: string,
+      body: CreateSpecRequest,
+      idempotencyKey: string,
+      options?: RequestOptions,
+    ) =>
+      json('post', '/api/v1/characters/{id}/specs', {
+        ...options,
+        path: { id },
+        body,
+        header: { 'Idempotency-Key': idempotencyKey },
+      }),
+    listCharacterReferences: (
+      id: string,
+      query?: CharacterReferenceQuery,
+      options?: RequestOptions,
+    ) =>
+      json('get', '/api/v1/characters/{id}/references', {
+        ...options,
+        path: { id },
+        query,
+      }),
+    addCharacterReference: (
+      id: string,
+      body: AddReferenceRequest,
+      idempotencyKey: string,
+      options?: RequestOptions,
+    ) =>
+      json('post', '/api/v1/characters/{id}/references', {
+        ...options,
+        path: { id },
+        body,
+        header: { 'Idempotency-Key': idempotencyKey },
+      }),
+    /** A soft removal that sends no body; the record stays. */
+    removeCharacterReference: (
+      id: string,
+      referenceId: string,
+      options?: RequestOptions,
+    ) =>
+      json('post', '/api/v1/characters/{id}/references/{reference_id}/remove', {
+        ...options,
+        path: { id, reference_id: referenceId },
+      }),
+    listCharacterDecisions: (
+      id: string,
+      query?: CharacterDecisionQuery,
+      options?: RequestOptions,
+    ) =>
+      json('get', '/api/v1/characters/{id}/decisions', {
+        ...options,
+        path: { id },
+        query,
+      }),
+    recordCharacterDecision: (
+      id: string,
+      body: RecordDecisionRequest,
+      idempotencyKey: string,
+      options?: RequestOptions,
+    ) =>
+      json('post', '/api/v1/characters/{id}/decisions', {
+        ...options,
+        path: { id },
+        body,
+        header: { 'Idempotency-Key': idempotencyKey },
+      }),
+    listCharacterOutputs: (
+      id: string,
+      query?: CharacterOutputQuery,
+      options?: RequestOptions,
+    ) =>
+      json('get', '/api/v1/characters/{id}/outputs', {
+        ...options,
+        path: { id },
+        query,
+      }),
+    listCharacterRuns: (
+      id: string,
+      query?: CharacterRunQuery,
+      options?: RequestOptions,
+    ) =>
+      json('get', '/api/v1/characters/{id}/runs', {
+        ...options,
+        path: { id },
+        query,
+      }),
+    /** Model opinion about one output and one spec version; it is never an approval. */
+    reviewOutputAgainstSpec: (
+      id: string,
+      body: SpecReviewRequest,
+      options?: RequestOptions,
+    ) =>
+      json('post', '/api/v1/outputs/{id}/spec-review', {
+        ...options,
+        path: { id },
+        body,
+      }),
     getSettings: (options: RequestOptions = {}) =>
       json('get', '/api/v1/settings', options),
     getSettingsWithRevision: (options: RequestOptions = {}) =>

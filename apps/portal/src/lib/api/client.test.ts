@@ -403,3 +403,127 @@ describe('portal API client', () => {
     });
   });
 });
+
+describe('character client calls', () => {
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  it('sends the idempotency key and the exact body of every write', async () => {
+    const fetcher = mockFetch().mockImplementation(async () => json({}, 201));
+    const client = createApiClient(fetcher);
+    const spec = { summary: 'A pilot', elements: [], palette: [], views: [] };
+    await client.createCharacter({ name: 'Mira', spec }, 'key-1');
+    await client.createCharacterSpec(
+      'char-1',
+      { based_on: 2, spec, note: 'n' },
+      'key-2',
+    );
+    await client.addCharacterReference(
+      'char-1',
+      { upload_id: `sha256:${'a'.repeat(64)}`, role: 'sketch' },
+      'key-3',
+    );
+    await client.recordCharacterDecision(
+      'char-1',
+      { output_id: 'run-1:0', spec_version: 3, decision: 'approved' },
+      'key-4',
+    );
+    const calls = fetcher.mock.calls.map(([url, init]) => ({
+      url,
+      method: init?.method,
+      key: new Headers(init?.headers).get('Idempotency-Key'),
+      body: init?.body,
+    }));
+    expect(calls).toEqual([
+      {
+        url: '/api/v1/characters',
+        method: 'POST',
+        key: 'key-1',
+        body: JSON.stringify({ name: 'Mira', spec }),
+      },
+      {
+        url: '/api/v1/characters/char-1/specs',
+        method: 'POST',
+        key: 'key-2',
+        body: JSON.stringify({ based_on: 2, spec, note: 'n' }),
+      },
+      {
+        url: '/api/v1/characters/char-1/references',
+        method: 'POST',
+        key: 'key-3',
+        body: `{"upload_id":"sha256:${'a'.repeat(64)}","role":"sketch"}`,
+      },
+      {
+        url: '/api/v1/characters/char-1/decisions',
+        method: 'POST',
+        key: 'key-4',
+        body: '{"output_id":"run-1:0","spec_version":3,"decision":"approved"}',
+      },
+    ]);
+  });
+
+  it('removes a reference without a body and reads versions by number', async () => {
+    const fetcher = mockFetch().mockImplementation(async () => json({}));
+    const client = createApiClient(fetcher);
+    await client.removeCharacterReference('char-1', 'ref-1');
+    await client.getCharacterSpec('char-1', 12);
+    await client.listCharacterOutputs('char-1', {
+      state: 'approved',
+      spec_version: 2,
+      limit: 24,
+    });
+    expect(fetcher.mock.calls[0][0]).toBe(
+      '/api/v1/characters/char-1/references/ref-1/remove',
+    );
+    expect(fetcher.mock.calls[0][1]?.body).toBeUndefined();
+    expect(fetcher.mock.calls[1][0]).toBe('/api/v1/characters/char-1/specs/12');
+    expect(fetcher.mock.calls[2][0]).toBe(
+      '/api/v1/characters/char-1/outputs?state=approved&spec_version=2&limit=24',
+    );
+  });
+
+  it('keeps the conflict version on a problem response', async () => {
+    const problem = {
+      status: 409,
+      type: 'urn:genaimage:problem:character-spec-conflict',
+      title: 'Conflict',
+      detail: 'Version 3 exists.',
+      recovery: 'Rebase.',
+      latest: 3,
+    };
+    const fetcher = mockFetch().mockResolvedValue(
+      new Response(JSON.stringify(problem), {
+        status: 409,
+        headers: { 'Content-Type': 'application/problem+json' },
+      }),
+    );
+    await expect(
+      createApiClient(fetcher).createCharacterSpec(
+        'char-1',
+        { based_on: 1, spec: { summary: 'x' } },
+        'k',
+      ),
+    ).rejects.toMatchObject({ problem: { latest: 3 } });
+  });
+
+  it('reads effective values with their wire spelling when asked', async () => {
+    const fetcher = mockFetch().mockResolvedValue(
+      new Response(
+        '{"revision":"r","valid":true,"parameter_errors":[],"node_check":{"status":"available"},"effective_values":[{"parameter":"cfg","value":7.0,"source":"default"},{"parameter":"seed","value":18446744073709551615,"source":"user"}]}',
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const result = await createApiClient(fetcher).validateWorkflow(
+      'w',
+      { parameters: {} },
+      { exactResponse: true },
+    );
+    const [cfg, seed] = result.effective_values!;
+    expect(cfg.value).toBeInstanceOf(BindingFloat);
+    expect(String(cfg.value)).toBe('7.0');
+    expect(seed.value).toBe(18446744073709551615n);
+  });
+});

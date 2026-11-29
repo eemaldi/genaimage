@@ -3,6 +3,8 @@ import Dashboard from './routes/dashboard/Page.svelte';
 import Generate from './routes/generate/Page.svelte';
 import Jobs from './routes/jobs/Page.svelte';
 import Gallery from './routes/gallery/Page.svelte';
+import Characters from './routes/characters/Page.svelte';
+import CharacterDetail from './routes/characters/Detail.svelte';
 import Workflows from './routes/workflows/Page.svelte';
 import WorkflowImport from './routes/workflows/import/Page.svelte';
 import WorkflowDetail from './routes/workflows/Detail.svelte';
@@ -26,6 +28,8 @@ const routes: Route[] = [
   { pattern: '/generate', component: Generate },
   { pattern: '/jobs', component: Jobs },
   { pattern: '/gallery', component: Gallery },
+  { pattern: '/characters', component: Characters },
+  { pattern: '/characters/:id', component: CharacterDetail },
   { pattern: '/workflows', component: Workflows },
   { pattern: '/workflows/import', component: WorkflowImport },
   { pattern: '/workflows/:id', component: WorkflowDetail },
