@@ -268,7 +268,7 @@ impl AssistantTool for ProposeRunTool {
     }
 
     fn description(&self) -> &str {
-        "Validate a pinned run proposal without submitting it. The result shows every effective value with its source (default, checkpoint_profile, preset or user), inherited workflow inputs, the checkpoint profile and revision, and the character link. Pin workflow_revision from inspect_workflow. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's. It never submits."
+        "Validate a pinned run proposal without submitting it. The result shows every effective value with its source (default, checkpoint_profile, preset or user), inherited workflow inputs, the checkpoint profile and revision, and the character link. Pin workflow_revision from inspect_workflow for the same workflow_id, and put every workflow value, including checkpoint, prompt and seed, inside parameters, never at the top level. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's. It never submits."
     }
 
     fn json_schema(&self) -> Value {
@@ -300,7 +300,7 @@ impl AssistantTool for SubmitRunTool {
     }
 
     fn description(&self) -> &str {
-        "Submit one exactly reviewed run after the user confirms it. The confirmation card shows every effective value with its source, the pinned workflow revision, the checkpoint profile and its revision, and the character spec version. The workflow revision, profile revision and character link are re-checked at submission, and the confirmation ID is the idempotency key. A result without a run_id is a failure; a result with in_progress true is not yet confirmed as queued, so check run_status. Pin workflow_revision from inspect_workflow. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's."
+        "Submit one exactly reviewed run after the user confirms it. The confirmation card shows every effective value with its source, the pinned workflow revision, the checkpoint profile and its revision, and the character spec version. The workflow revision, profile revision and character link are re-checked at submission, and the confirmation ID is the idempotency key. A result without a run_id is a failure; a result with in_progress true is not yet confirmed as queued, so check run_status. Pin workflow_revision from inspect_workflow for the same workflow_id, and put every workflow value, including checkpoint, prompt and seed, inside parameters, never at the top level. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's."
     }
 
     fn json_schema(&self) -> Value {
