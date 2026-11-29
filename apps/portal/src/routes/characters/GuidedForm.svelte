@@ -106,6 +106,10 @@
   let images = $state<Record<string, string>>({});
   const advanced = new SvelteMap<string, FieldState>();
   let errors = $state.raw<Record<string, string>>({});
+  let advancedOpen = $state($showAdvanced);
+  $effect(() => {
+    if ($showAdvanced) advancedOpen = true;
+  });
   let review = $state.raw<Review>();
   let validating = $state(false);
   let reviewProblem = $state<Problem>();
@@ -314,6 +318,7 @@
     const wf = workflow;
     const { parameters, found, origins } = collect();
     errors = found;
+    if (advancedNames.some((name) => name in found)) advancedOpen = true;
     if (Object.keys(found).length) {
       status = 'Fix the highlighted fields, then review again.';
       return;
@@ -500,7 +505,7 @@
     </section>
   {/if}
 
-  <form onsubmit={requestReview}>
+  <form novalidate onsubmit={requestReview}>
     <Select
       label="Workflow"
       bind:value={workflowId}
@@ -645,7 +650,7 @@
       </div>
 
       <AdvancedToggle />
-      <details open={$showAdvanced}>
+      <details bind:open={advancedOpen}>
         <summary
           >{advancedSummary(
             'Advanced settings',

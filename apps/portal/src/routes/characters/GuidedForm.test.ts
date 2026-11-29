@@ -1,5 +1,6 @@
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -601,4 +602,23 @@ test('variations from a review keep each value’s source and the profile revisi
     label: 'SDXL base 1.0',
     revision: 'sha256:p1',
   });
+});
+
+test('opens the advanced disclosure when a hidden field has an error', async () => {
+  const user = userEvent.setup();
+  show();
+  await loaded();
+  const summary = screen.getByText(/^Advanced settings/);
+  expect(summary.textContent).toMatch(/hidden\)/);
+  await user.click(summary);
+  const steps = screen
+    .getAllByLabelText(/steps/i)
+    .find((element) => (element as HTMLInputElement).type !== 'range')!;
+  await fireEvent.input(steps, { target: { value: 'abc' } });
+  await user.click(summary);
+  expect(summary.closest('details')!.open).toBe(false);
+  await user.click(
+    screen.getByRole('button', { name: 'Review what will be submitted' }),
+  );
+  expect(summary.closest('details')!.open).toBe(true);
 });

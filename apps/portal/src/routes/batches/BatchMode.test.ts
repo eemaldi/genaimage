@@ -397,3 +397,29 @@ test('inserting a template clears the stale review and the next preview sends th
     'a dog in a studio',
   );
 });
+
+test('advanced shared values stay behind a counted disclosure that opens on an error', async () => {
+  const advancedWorkflow = {
+    ...workflow,
+    parameters: {
+      ...workflow.parameters,
+      steps: parameter('integer', { default: 20, advanced: true }),
+    },
+  };
+  render(BatchMode, {
+    workflow: advancedWorkflow,
+    query: new URLSearchParams(),
+    reloadWorkflow,
+  });
+  const summary = screen.getByText(/^Advanced parameters/);
+  expect(summary.textContent).toContain('1 hidden');
+  const details = summary.closest('details')!;
+  expect(details.open).toBe(false);
+  await userEvent.click(summary);
+  await set(/steps/i, 'abc');
+  await set(/Seeds for seed/, '1');
+  await userEvent.click(summary);
+  expect(details.open).toBe(false);
+  await userEvent.click(screen.getByRole('button', { name: 'Preview batch' }));
+  expect(details.open).toBe(true);
+});

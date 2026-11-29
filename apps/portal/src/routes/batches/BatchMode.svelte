@@ -60,6 +60,10 @@
     reloadWorkflow: (problem: Problem) => void;
   } = $props();
   const uid = $props.id();
+  let advancedOpen = $state($showAdvanced);
+  $effect(() => {
+    if ($showAdvanced) advancedOpen = true;
+  });
   let advancedGroups = $derived(parameterGroups(workflow, true));
   const restored = untrack(() => restoreFormState(workflow, query));
   const recovered = untrack(() => {
@@ -295,6 +299,13 @@
       errors.push(
         'The server did not provide a workflow revision. Reload the workflow.',
       );
+    const hidden = advancedGroups.flatMap(([, members]) =>
+      members.map(([name]) => name),
+    );
+    if (
+      hidden.some((name) => errors.some((text) => text.startsWith(`${name}: `)))
+    )
+      advancedOpen = true;
     if (errors.length || limit.value === undefined || !revision) {
       await showFormErrors(errors);
       return;
@@ -674,7 +685,7 @@
       {@render groups(parameterGroups(workflow, false))}
       {#if advancedGroups.length}
         <AdvancedToggle />
-        <details open={$showAdvanced}>
+        <details bind:open={advancedOpen}>
           <summary
             >{advancedSummary(
               'Advanced parameters',

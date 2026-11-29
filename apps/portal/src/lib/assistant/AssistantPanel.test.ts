@@ -46,6 +46,7 @@ function deferred() {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.spyOn(api, 'health').mockResolvedValue(available);
   vi.spyOn(api, 'listAssistantConversations').mockResolvedValue({
     conversations: [conversation('one')],

@@ -61,6 +61,7 @@
   let attaching = $state(false);
   let attachProblem = $state<Problem>();
   let fileInput: HTMLInputElement;
+  let attachController: AbortController | undefined;
   const conversationKey = 'genaimage.assistant.conversation';
   let generation = 0;
   let streamController: AbortController | undefined;
@@ -71,7 +72,8 @@
   const sendDisabled = $derived(
     availability !== 'available' ||
       streamPending ||
-      !selectedId ||
+      attaching ||
+      createPending ||
       !draft.trim(),
   );
 
@@ -84,20 +86,13 @@
   });
   onDestroy(() => {
     lifecycle.abort();
+    attachController?.abort();
     streamController?.abort();
     generation++;
   });
 
   async function initialise() {
     await Promise.all([checkAvailability(), loadConversations()]);
-    if (
-      presentation === 'full' &&
-      availability === 'available' &&
-      !conversations.length &&
-      !problem &&
-      !lifecycle.signal.aborted
-    )
-      await createConversation();
   }
 
   function asProblem(error: unknown, title: string): Problem {
@@ -148,12 +143,7 @@
         : page.conversations;
       nextCursor = page.next_cursor ?? undefined;
       if (!selectedId && conversations.length)
-        await selectConversation(
-          (
-            conversations.find(({ id }) => id === savedConversation()) ??
-            conversations[0]
-          ).id,
-        );
+        await selectConversation(await initialConversation());
     } catch (error) {
       if (lifecycle.signal.aborted) return;
       problem = asProblem(error, 'Could not load conversations');
@@ -168,6 +158,24 @@
       return localStorage.getItem(conversationKey) ?? undefined;
     } catch {
       return undefined;
+    }
+  }
+
+  async function initialConversation() {
+    const saved = savedConversation();
+    if (!saved || conversations.some(({ id }) => id === saved))
+      return saved && conversations.some(({ id }) => id === saved)
+        ? saved
+        : conversations[0].id;
+    try {
+      const { messages: _messages, ...found } =
+        await api.getAssistantConversation(saved, 1, {
+          signal: lifecycle.signal,
+        });
+      conversations = [found, ...conversations];
+      return saved;
+    } catch {
+      return conversations[0].id;
     }
   }
 
@@ -193,8 +201,25 @@
     if (typeof createImageBitmap !== 'function') return;
     void createImageBitmap(file)
       .then((bitmap) => {
-        canvas.getContext('2d')?.drawImage(bitmap, 0, 0, 32, 32);
-        bitmap.close();
+        try {
+          const scale = Math.min(
+            canvas.width / bitmap.width,
+            canvas.height / bitmap.height,
+          );
+          const width = bitmap.width * scale;
+          const height = bitmap.height * scale;
+          canvas
+            .getContext('2d')
+            ?.drawImage(
+              bitmap,
+              (canvas.width - width) / 2,
+              (canvas.height - height) / 2,
+              width,
+              height,
+            );
+        } finally {
+          bitmap.close();
+        }
       })
       .catch(() => {
         /* The chip still names the file without a preview. */
@@ -207,6 +232,8 @@
     const files = [...(event.currentTarget.files ?? [])];
     event.currentTarget.value = '';
     if (!files.length) return;
+    attachController?.abort();
+    const controller = (attachController = new AbortController());
     attaching = true;
     attachProblem = undefined;
     try {
@@ -218,7 +245,8 @@
           break;
         }
         try {
-          const upload = await api.upload(file, { signal: lifecycle.signal });
+          const upload = await api.upload(file, { signal: controller.signal });
+          if (controller.signal.aborted) return;
           if (attachments.some(({ uploadId }) => uploadId === upload.upload_id))
             continue;
           attachments = [
@@ -230,18 +258,26 @@
             },
           ];
         } catch (error) {
-          if (lifecycle.signal.aborted) return;
+          if (controller.signal.aborted || lifecycle.signal.aborted) return;
           attachProblem = asProblem(error, `Could not attach ${file.name}`);
         }
       }
     } finally {
-      attaching = false;
+      if (attachController === controller) {
+        attaching = false;
+        attachController = undefined;
+      }
     }
   }
 
   async function selectConversation(id: string) {
     if (id === selectedId && items.length) return;
-    if (id !== selectedId) clearAttachments();
+    if (selectedId && id !== selectedId) {
+      attachController?.abort();
+      attachController = undefined;
+      attaching = false;
+      clearAttachments();
+    }
     saveConversation(id);
     generation++;
     streamController?.abort();
@@ -390,7 +426,9 @@
 
   async function send(event: SubmitEvent) {
     event.preventDefault();
-    if (sendDisabled || !selectedId) return;
+    if (sendDisabled) return;
+    if (!selectedId) await createConversation();
+    if (!selectedId) return;
     const conversationId = selectedId;
     const content = draft.trim();
     const attached = attachments.map(({ uploadId }) => uploadId);
@@ -398,8 +436,6 @@
     const current = ++generation;
     streamController = controller;
     streamPending = true;
-    draft = '';
-    clearAttachments();
     problem = undefined;
     streamNotice = '';
     const seq = items.reduce(
@@ -444,6 +480,8 @@
         },
         { signal: controller.signal },
       );
+      draft = '';
+      clearAttachments();
       for await (const frame of stream) {
         if (current !== generation || conversationId !== selectedId) break;
         const streamEvent = {
@@ -885,9 +923,7 @@
           rows="3"
           class="ui-control"
           bind:value={draft}
-          disabled={availability !== 'available' ||
-            !selectedId ||
-            streamPending}
+          disabled={availability !== 'available' || streamPending}
           placeholder="Ask the assistant…"
         ></textarea>
         {#if attachments.length}
@@ -926,7 +962,6 @@
         <div class="composer-actions">
           <Button
             disabled={availability !== 'available' ||
-              !selectedId ||
               streamPending ||
               attaching}
             onclick={() => fileInput.click()}

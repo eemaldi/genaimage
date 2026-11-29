@@ -30,16 +30,6 @@ export function confirmedOutputs(
   return [];
 }
 
-export function submittedRunId(
-  tool: string,
-  ok: boolean | undefined,
-  result: unknown,
-): string | undefined {
-  if (tool !== 'submit_run' || ok !== true) return;
-  const runId = asRecord(result)?.run_id;
-  return typeof runId === 'string' && runId ? runId : undefined;
-}
-
 export function galleryHref(outputs: OutputRef[]) {
   const runs = new Set(outputs.map(({ runId }) => runId));
   const [only] = runs;

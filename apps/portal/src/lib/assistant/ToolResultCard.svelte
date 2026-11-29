@@ -1,9 +1,18 @@
 <script lang="ts">
   import { formatExactJson } from '../api/client';
   import Button from '../ui/Button.svelte';
-  import { api } from '../api/client';
+  import { onDestroy } from 'svelte';
+  import { events } from '../api/events';
   import { asRecord, generateAction } from './card-utils';
-  import { confirmedOutputs, submittedRunId } from './output-refs';
+  import { confirmedOutputs } from './output-refs';
+  import {
+    autoFetchLimit,
+    cardOrder,
+    fetchRunOutputs,
+    registerCard,
+    runOutputs,
+    submittedRunIds,
+  } from './run-outputs';
   import OutputThumbnails from './OutputThumbnails.svelte';
   import type { OutputRef } from './output-refs';
 
@@ -33,34 +42,29 @@
     ok === true && (tool !== 'submit_run' || runId !== undefined),
   );
   const failed = $derived(ok === false);
-  const listed = $derived(confirmedOutputs(tool, ok, result));
-  let fetched = $state.raw<OutputRef[]>([]);
-  const outputs = $derived(listed.length ? listed : fetched);
-
-  $effect(() => {
-    const id = submittedRunId(tool, ok, result);
-    if (!id) return;
-    const controller = new AbortController();
-    api
-      .listOutputs(
-        { run: id, status: 'completed', limit: 50 },
-        { signal: controller.signal },
-      )
-      .then((page) => {
-        if (!controller.signal.aborted)
-          fetched = page.outputs.map(({ id: output, run_id }) => ({
-            id: output,
-            runId: run_id,
-          }));
-      })
-      .catch(() => {
-        /* Without confirmed outputs the card shows none. */
-      });
-    return () => controller.abort();
-  });
   const generated = $derived(
     tool === 'propose_run' && confirmed ? generateAction(result) : undefined,
   );
+  const listed = $derived(confirmedOutputs(tool, ok, result));
+  const runIds = $derived(submittedRunIds(tool, ok, result));
+  const slot = registerCard();
+  let active = $derived($cardOrder.slice(-autoFetchLimit).includes(slot.token));
+  const fetched = $derived(
+    runIds.flatMap((id) => ($runOutputs[id] ?? []) as OutputRef[]),
+  );
+  const outputs = $derived(listed.length ? listed : fetched);
+
+  onDestroy(slot.release);
+
+  $effect(() => {
+    if (!active || !runIds.length) return;
+    for (const id of runIds) void fetchRunOutputs(id);
+    const stop = events.on('run_completed', (event) => {
+      if (runIds.includes(event.run.id))
+        void fetchRunOutputs(event.run.id, true);
+    });
+    return stop;
+  });
   const resultJson = $derived(
     result === undefined ? '' : formatExactJson(result),
   );
@@ -101,6 +105,11 @@
           {#each notes as note, index (index)}<li>{note}</li>{/each}
         </ul>
       {/if}
+    {/if}
+    {#if !active && runIds.length && tool !== 'submit_run'}
+      {#each runIds.slice(0, 5) as id (id)}<a
+          href={`#/runs/${encodeURIComponent(id)}`}>View run {id}</a
+        >{/each}
     {/if}
     {#if runId}<a
         class="ui-button primary"
