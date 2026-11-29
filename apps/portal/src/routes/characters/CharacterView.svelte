@@ -14,6 +14,7 @@
   import RunsPanel from './RunsPanel.svelte';
   import SpecPanel from './SpecPanel.svelte';
   import { dateTime, toProblem } from './problem';
+  import './characters.css';
 
   type Character = components['schemas']['CharacterResponse'];
   type SpecVersion = components['schemas']['SpecVersionResponse'];
@@ -73,45 +74,47 @@
   }
 </script>
 
-<p><a href="#/characters">All characters</a></p>
-{#if loading && !character}
-  <h1>Character</h1>
-  <p role="status">Loading character…</p>
-{:else if problem}
-  <h1>Character</h1>
-  <ProblemDetails {problem} />
-  <Button onclick={load}>Try again</Button>
-{:else if character}
-  <h1>{character.name}</h1>
-  <p>
-    {latest ? `Spec version ${latest.version}` : 'No spec yet'} · created {dateTime(
-      character.created_at,
-    )} · <code>{character.id}</code>
-  </p>
-  <Tabs label="Character sections" {tabs} bind:value={tab}>
-    {#snippet children(current)}
-      {#if opened.has(current.id)}
-        {#if current.id === 'spec'}
-          <SpecPanel character={character!} {latest} {saved} />
-        {:else if current.id === 'references'}
-          <ReferencesPanel characterId={character!.id} />
-        {:else if current.id === 'generate'}
-          <GeneratePanel
-            character={character!}
-            {latest}
-            decided={() => decisions++}
-            editSpec={() => (tab = 'spec')}
-          />
-        {:else if current.id === 'approved'}
-          <ApprovedPanel
-            characterId={character!.id}
-            latestVersion={latest?.version}
-            refreshKey={decisions}
-          />
-        {:else}
-          <RunsPanel characterId={character!.id} />
+<div class="characters">
+  <p><a href="#/characters">All characters</a></p>
+  {#if loading && !character}
+    <h1>Character</h1>
+    <p role="status">Loading character…</p>
+  {:else if problem}
+    <h1>Character</h1>
+    <ProblemDetails {problem} />
+    <Button onclick={load}>Try again</Button>
+  {:else if character}
+    <h1>{character.name}</h1>
+    <p>
+      {latest ? `Spec version ${latest.version}` : 'No spec yet'} · created {dateTime(
+        character.created_at,
+      )} · <code>{character.id}</code>
+    </p>
+    <Tabs label="Character sections" {tabs} bind:value={tab}>
+      {#snippet children(current)}
+        {#if opened.has(current.id)}
+          {#if current.id === 'spec'}
+            <SpecPanel character={character!} {latest} {saved} />
+          {:else if current.id === 'references'}
+            <ReferencesPanel characterId={character!.id} />
+          {:else if current.id === 'generate'}
+            <GeneratePanel
+              character={character!}
+              {latest}
+              decided={() => decisions++}
+              editSpec={() => (tab = 'spec')}
+            />
+          {:else if current.id === 'approved'}
+            <ApprovedPanel
+              characterId={character!.id}
+              latestVersion={latest?.version}
+              refreshKey={decisions}
+            />
+          {:else}
+            <RunsPanel characterId={character!.id} />
+          {/if}
         {/if}
-      {/if}
-    {/snippet}
-  </Tabs>
-{/if}
+      {/snippet}
+    </Tabs>
+  {/if}
+</div>

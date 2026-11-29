@@ -83,74 +83,77 @@
       creating = false;
     }
   }
+  import './characters.css';
 </script>
 
-<h1>Characters</h1>
-<p>
-  A character keeps its spec versions, reference images and approvals. Choose
-  one to see the whole pipeline, or ask the assistant to work with it for you.
-</p>
+<div class="characters">
+  <h1>Characters</h1>
+  <p>
+    A character keeps its spec versions, reference images and approvals. Choose
+    one to see the whole pipeline, or ask the assistant to work with it for you.
+  </p>
 
-<section aria-labelledby="new-character">
-  <h2 id="new-character">New character</h2>
-  <form onsubmit={create}>
-    <Input
-      label="Name"
-      bind:value={name}
-      error={nameError}
-      maxlength={200}
-      hint="Required. One line; you can write the full spec afterwards."
-    />
-    <Input
-      label="Summary (optional)"
-      bind:value={summary}
-      multiline
-      rows={3}
-      hint="Becomes spec version 1. Leave it empty to write the spec on the next page."
-    />
-    <Button type="submit" variant="primary" disabled={creating}
-      >{unsure ? 'Retry with the same key' : 'Create character'}</Button
-    >
-  </form>
-  {#if createProblem}<ProblemDetails problem={createProblem} />{/if}
-  {#if unsure}
-    <p role="status">
-      The outcome is unknown. Retrying sends the same request with the same
-      Idempotency-Key, so it can never create a second character.
-    </p>
-  {/if}
-</section>
+  <section aria-labelledby="new-character">
+    <h2 id="new-character">New character</h2>
+    <form onsubmit={create}>
+      <Input
+        label="Name"
+        bind:value={name}
+        error={nameError}
+        maxlength={200}
+        hint="Required. One line; you can write the full spec afterwards."
+      />
+      <Input
+        label="Summary (optional)"
+        bind:value={summary}
+        multiline
+        rows={3}
+        hint="Becomes spec version 1. Leave it empty to write the spec on the next page."
+      />
+      <Button type="submit" variant="primary" disabled={creating}
+        >{unsure ? 'Retry with the same key' : 'Create character'}</Button
+      >
+    </form>
+    {#if createProblem}<ProblemDetails problem={createProblem} />{/if}
+    {#if unsure}
+      <p role="status">
+        The outcome is unknown. Retrying sends the same request with the same
+        Idempotency-Key, so it can never create a second character.
+      </p>
+    {/if}
+  </section>
 
-<section aria-labelledby="all-characters">
-  <h2 id="all-characters">All characters</h2>
-  {#if listProblem}<ProblemDetails problem={listProblem} />
-    <Button onclick={() => load()}>Try again</Button>{/if}
-  {#if loading && !characters.length}<p role="status">
-      Loading characters…
-    </p>{/if}
-  {#if characters.length}
-    <ul class="cards" aria-label="Characters">
-      {#each characters as character (character.id)}
-        <li>
-          <a href={`#/characters/${encodeURIComponent(character.id)}`}
-            >{character.name}</a
-          >
-          <span
-            >{character.latest_spec_version == null
-              ? 'No spec yet'
-              : `Spec version ${character.latest_spec_version}`}
-            · created {dateTime(character.created_at)}</span
-          >
-        </li>
-      {/each}
-    </ul>
-    {#if cursor}<Button disabled={loading} onclick={() => load(cursor!)}
-        >Show more characters</Button
-      >{/if}
-  {:else if !loading && !listProblem}
-    <p>No characters yet. Create one above.</p>
-  {/if}
-</section>
+  <section aria-labelledby="all-characters">
+    <h2 id="all-characters">All characters</h2>
+    {#if listProblem}<ProblemDetails problem={listProblem} />
+      <Button onclick={() => load()}>Try again</Button>{/if}
+    {#if loading && !characters.length}<p role="status">
+        Loading characters…
+      </p>{/if}
+    {#if characters.length}
+      <ul class="cards" aria-label="Characters">
+        {#each characters as character (character.id)}
+          <li>
+            <a href={`#/characters/${encodeURIComponent(character.id)}`}
+              >{character.name}</a
+            >
+            <span
+              >{character.latest_spec_version == null
+                ? 'No spec yet'
+                : `Spec version ${character.latest_spec_version}`}
+              · created {dateTime(character.created_at)}</span
+            >
+          </li>
+        {/each}
+      </ul>
+      {#if cursor}<Button disabled={loading} onclick={() => load(cursor!)}
+          >Show more characters</Button
+        >{/if}
+    {:else if !loading && !listProblem}
+      <p>No characters yet. Create one above.</p>
+    {/if}
+  </section>
+</div>
 
 <style>
   form {

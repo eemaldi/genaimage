@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api } from '../../lib/api/client';
   import type { components } from '../../lib/api/schema';
   import Button from '../../lib/ui/Button.svelte';
@@ -38,7 +38,9 @@
     unlinked?: boolean;
   } = $props();
 
-  const keys = createKeys(`${characterId}:decision:${output.id}`);
+  const keys = createKeys(
+    untrack(() => `${characterId}:decision:${output.id}`),
+  );
   let loaded = $state<Decision | null | undefined>();
   let problem = $state<Problem>();
   let busy = $state(false);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api } from '../../lib/api/client';
   import type { components } from '../../lib/api/schema';
   import Button from '../../lib/ui/Button.svelte';
@@ -18,7 +18,7 @@
 
   const uid = $props.id();
   const pageSize = 50;
-  const keys = createKeys(`${characterId}:reference`);
+  const keys = createKeys(untrack(() => `${characterId}:reference`));
   const roles: { value: Role; label: string }[] = [
     { value: 'reference', label: 'Reference: a look to match' },
     { value: 'sketch', label: 'Sketch: a drawing to develop' },

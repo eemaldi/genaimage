@@ -1,0 +1,39 @@
+/* One vertical rhythm for the character pages, from the portal's spacing tokens. */
+.characters :where(h2, h3, h4) {
+  margin-block: var(--space-5) var(--space-2);
+}
+.characters :where(h2) {
+  margin-block-start: var(--space-6);
+}
+.characters
+  :where(
+    p,
+    ul,
+    ol,
+    dl,
+    table,
+    details,
+    form,
+    fieldset,
+    section,
+    .ui-button,
+    .actions,
+    .buttons
+  ) {
+  margin-block-start: var(--space-3);
+}
+.characters :where(h2, h3, h4) + :where(*) {
+  margin-block-start: 0;
+}
+.characters :where(:first-child) {
+  margin-block-start: 0;
+}
+/* Grid and flex containers space their children with `gap`, never with margins. */
+.characters :where(form, fieldset.item, .row, .actions, .buttons, .prompt) > * {
+  margin-block-start: 0;
+}
+.characters :where(.actions, .buttons) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
