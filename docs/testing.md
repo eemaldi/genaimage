@@ -68,7 +68,9 @@ The current scripted scenarios cover:
   before submission, a repeated confirmation ID gives one run, a recorded
   failure is an error, an interrupted invocation settles as `outcome_unknown`
   and is never replayed, and `cancel_run` on a queued run, a running run, a
-  finished run and an unknown run;
+  finished run and an unknown run; a chat-submitted run monitored to completion
+  without `run_status`, and the resync scan (`events().invalidate()`) that finds
+  a queued run no event announced;
 - the compact character tools (`assistant_characters.rs`): a fake-LLM
   conversation in which the user attaches a sketch and describes a character,
   the assistant proposes `create_character` with a spec (a compact card, a stale

@@ -1192,6 +1192,39 @@ async fn a_chat_submitted_run_is_monitored_to_completion_without_run_status() {
     assert!(!api.core.repository().outputs(&run_id).unwrap().is_empty());
 }
 
+async fn wait_for_status(api: &ApiHarness, run_id: &str, status: RunStatus) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while api.core.get_run(run_id).unwrap().status != status {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "run {run_id} did not reach {status:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_queued_run_that_never_published_an_event_is_found_by_the_resync_scan() {
+    let (api, _llm) = start().await;
+    let first = invoke(&api, "submit_run", &run_arguments(&api), Some("resync"))
+        .await
+        .unwrap();
+    let run_id = first["run_id"].as_str().unwrap().to_owned();
+    api.fake.complete.store(true, Ordering::SeqCst);
+    wait_for_status(&api, &run_id, RunStatus::Completed).await;
+
+    // The run goes back to queued behind the bus's back: no event announces it.
+    state_database(&api)
+        .execute(
+            "UPDATE runs SET status = 'queued', error = NULL WHERE id = ?1",
+            [&run_id],
+        )
+        .unwrap();
+    assert_eq!(api.core.get_run(&run_id).unwrap().status, RunStatus::Queued);
+    api.core.events().invalidate();
+    wait_for_status(&api, &run_id, RunStatus::Completed).await;
+}
+
 #[tokio::test]
 async fn a_replay_returns_the_recorded_run_even_after_the_workflow_changed() {
     let (api, _llm) = start().await;

@@ -884,9 +884,7 @@
   ></textarea>
   <div class="actions">
     <Button onclick={() => (rejectOpen = false)}>Keep reviewing</Button>
-    <Button disabled={busy} onclick={reject}
-      >{compact ? 'Dismiss proposal' : 'Reject proposal'}</Button
-    >
+    <Button disabled={busy} onclick={reject}>{copy.rejectConfirm}</Button>
   </div>
 </Dialog>
 

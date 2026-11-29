@@ -254,11 +254,15 @@ work must reuse it.
 Chat has no HTTP handler to start a run monitor, so the listener starts a
 lifecycle-tracked subscriber on the event bus before it accepts requests. It
 calls the idempotent `ensure_run_monitor` for every run in a `run_queued` or
-`run_started` event whose status is `queued`, `running` or `cancelling`, and
-rescans in-flight runs after a lagged or invalidated stream. A run submitted by
+`run_started` event whose stored status, re-read when the event arrives, is
+`queued`, `running` or `cancelling`, and rescans the active runs (not a page of
+recent runs) after a lagged or invalidated stream. A run submitted by
 the assistant therefore reaches its outputs, and its live events, without
 anyone calling `run_status`. Shutdown drains the subscriber with the other run
-tasks.
+tasks. A run that an earlier process left in flight is not monitored until that
+process's state is reconciled (`genaimage jobs reconcile`, or `run_status` in
+chat) or a lagged or invalidated stream triggers the scan: there is no
+termination policy for such runs yet.
 
 The serve entry point registers the built-in read and generation tools in the
 core registry. `list_workflows` and `inspect_workflow` expose the bounded local

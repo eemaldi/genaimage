@@ -213,6 +213,7 @@ export type CardCopy = {
   dismiss: string;
   editTitle: string;
   rejectTitle: string;
+  rejectConfirm: string;
   rejectNote: string;
 };
 
@@ -308,6 +309,7 @@ function compactCopy(tool: string, decision: string | undefined): CardCopy {
     dismiss: 'Dismiss',
     editTitle: 'Edit proposed arguments',
     rejectTitle: 'Dismiss proposal',
+    rejectConfirm: 'Dismiss proposal',
     rejectNote:
       'Dismissing leaves the confirmation decided and writes nothing.',
   };
@@ -323,6 +325,7 @@ export function toolCopy(tool: string, args?: unknown): CardCopy {
     dismiss: 'Reject',
     editTitle: 'Edit proposed run arguments',
     rejectTitle: 'Reject proposed run',
+    rejectConfirm: 'Reject proposal',
   };
   if (tool === 'cancel_run')
     return {
@@ -330,6 +333,9 @@ export function toolCopy(tool: string, args?: unknown): CardCopy {
       busy: 'Requesting cancellation…',
       eyebrow: 'Cancellation confirmation',
       title: 'Cancel run',
+      editTitle: 'Edit proposed cancellation',
+      rejectTitle: 'Reject proposed cancellation',
+      rejectConfirm: 'Reject cancellation',
       notDone: 'Not cancelled.',
       pending:
         'Nothing has been cancelled. Review the run and its current status before confirming.',

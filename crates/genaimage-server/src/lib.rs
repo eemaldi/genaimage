@@ -245,7 +245,7 @@ impl AppState {
                 match received {
                     Ok(envelope) => match envelope.event {
                         Event::RunQueued { run } | Event::RunStarted { run } => {
-                            state.monitor_if_in_flight(&run);
+                            state.monitor_if_still_in_flight(&run.id).await;
                         }
                         _ => {}
                     },
@@ -271,8 +271,20 @@ impl AppState {
         }
     }
 
+    /// An event describes the run as it was when it was published, and may
+    /// reach this task after the run finished, so the stored status decides.
+    async fn monitor_if_still_in_flight(&self, run_id: &str) {
+        match self.harness().repository().as_async().get(run_id).await {
+            Ok(run) => self.monitor_if_in_flight(&run),
+            Err(error) => {
+                tracing::warn!(run_id, %error, "Could not re-read a run that needs monitoring");
+            }
+        }
+    }
+
+    /// Scans only the runs that have not finished, however many runs exist.
     async fn monitor_in_flight_runs(&self) {
-        match self.harness().repository().as_async().list(500).await {
+        match self.harness().repository().as_async().active().await {
             Ok(runs) => runs.iter().for_each(|run| self.monitor_if_in_flight(run)),
             Err(error) => {
                 tracing::warn!(%error, "Could not scan for runs that need monitoring");

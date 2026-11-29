@@ -227,6 +227,26 @@ it('rejects with an optional reason', async () => {
   ).toBeTruthy();
 });
 
+it('words the reject dialog of a cancellation as a cancellation, not a run', async () => {
+  mockDecided('rejected');
+  const user = userEvent.setup();
+  render(ConfirmationCard, {
+    confirmation: cancelConfirmation(),
+    conversationId: 'conversation-1',
+  });
+  await user.click(screen.getByRole('button', { name: 'Reject' }));
+  const dialog = screen.getByRole('dialog', {
+    name: 'Reject proposed cancellation',
+  });
+  expect(within(dialog).getByText(/does not cancel the run/)).toBeTruthy();
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Reject cancellation' }),
+  );
+  expect(
+    await screen.findByText('Rejected. No cancellation was requested.'),
+  ).toBeTruthy();
+});
+
 it('shows a 409 replacement preview and requires a fresh explicit confirmation', async () => {
   const replacement = parseAssistantJson(
     previewText.replace('revision-1', 'revision-2').replace('2.0', '3.0'),
