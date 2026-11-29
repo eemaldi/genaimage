@@ -59,3 +59,17 @@ pedantic = "allow"
 [profile.release]
 strip = "symbols"
 codegen-units = 1
+lto = "fat"
+
+[profile.release.package.utoipa]
+opt-level = "s"
+[profile.release.package.rusqlite]
+opt-level = "s"
+[profile.release.package.libsqlite3-sys]
+opt-level = "s"
+[profile.release.package.regex-automata]
+opt-level = "s"
+[profile.release.package.regex-syntax]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
