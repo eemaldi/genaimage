@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::{characters::CharacterLink, workflow::GenerationMode, HarnessError, Result};
 
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,6 +96,10 @@ pub struct RunRecord {
     pub resolved_workflow_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun_of: Option<String>,
+    /// The run this one was proposed from with changes, as opposed to an
+    /// identical re-run (`rerun_of`). Recorded once, with the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_from: Option<String>,
     #[doc(hidden)]
     #[serde(skip)]
     pub preflight_sha256: Option<String>,
@@ -174,6 +178,7 @@ pub struct NewRun {
     pub workflow_sha256: String,
     pub workflow_manifest_sha256: Option<String>,
     pub rerun_of: Option<String>,
+    pub derived_from: Option<String>,
     pub generation_mode: GenerationMode,
     pub status: RunStatus,
     pub parameters: Value,
@@ -846,8 +851,8 @@ fn insert_run(
                 id, prompt_id, client_id, workflow_id, workflow_version,
                 workflow_sha256, generation_mode, status, parameters_json,
                 output_dir, created_at, updated_at, uses_submission_lock, workflow_manifest_sha256, rerun_of,
-                linked_character_id, linked_character_spec_version
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16)
+                linked_character_id, linked_character_spec_version, derived_from
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             "#,
         params![
             run.id,
@@ -866,6 +871,7 @@ fn insert_run(
             run.rerun_of,
             character.map(|link| link.id.as_str()),
             character.map(|link| link.spec_version),
+            run.derived_from,
         ],
     )?;
     load_run(connection, &run.id)
@@ -1290,6 +1296,9 @@ const MIGRATION_17: &str = r#"
     ALTER TABLE assistant_tool_confirmations
         ADD COLUMN tier TEXT NOT NULL DEFAULT 'full' CHECK (tier IN ('full', 'compact'));
 "#;
+const MIGRATION_18: &str = r#"
+    ALTER TABLE runs ADD COLUMN derived_from TEXT REFERENCES runs(id);
+"#;
 const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
     MIGRATION_1,
@@ -1308,6 +1317,7 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_15,
     MIGRATION_16,
     MIGRATION_17,
+    MIGRATION_18,
 ];
 
 // The first version that must already contain each table before migration.
@@ -1334,6 +1344,7 @@ const EXPECTED_TABLES: [(&str, i64, &str); 19] = [
 ];
 
 const RUN_COLUMNS_BY_VERSION: &[(i64, &str)] = &[
+    (18, "SELECT derived_from FROM runs LIMIT 0"),
     (
         17,
         "SELECT attachments_json FROM assistant_messages LIMIT 0",
@@ -1799,6 +1810,7 @@ fn map_run(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         workflow_manifest_sha256: row.get("workflow_manifest_sha256")?,
         resolved_workflow_sha256: row.get("resolved_workflow_sha256")?,
         rerun_of: row.get("rerun_of")?,
+        derived_from: row.get("derived_from")?,
         preflight_sha256: row.get("preflight_sha256")?,
         generation_mode: parse_generation_mode(&row.get::<_, String>("generation_mode")?)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
@@ -2033,6 +2045,7 @@ mod submission_tests {
             workflow_sha256: "hash".into(),
             workflow_manifest_sha256: None,
             rerun_of: None,
+            derived_from: None,
             generation_mode: GenerationMode::Generic,
             status: RunStatus::Submitting,
             parameters: serde_json::json!({}),
@@ -2117,7 +2130,7 @@ mod submission_tests {
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(
-            SCHEMA_VERSION, 17,
+            SCHEMA_VERSION, 18,
             "add an upgrade test for each new migration"
         );
 
@@ -2154,6 +2167,7 @@ mod submission_tests {
             workflow_sha256: "hash".into(),
             workflow_manifest_sha256: None,
             rerun_of: None,
+            derived_from: None,
             generation_mode: GenerationMode::Generic,
             status: RunStatus::Submitting,
             parameters: serde_json::json!({}),
@@ -2212,6 +2226,7 @@ mod submission_tests {
                     workflow_sha256: "hash".into(),
                     workflow_manifest_sha256: None,
                     rerun_of: None,
+                    derived_from: None,
                     generation_mode: GenerationMode::Generic,
                     status: RunStatus::Completed,
                     parameters: serde_json::json!({}),
@@ -2324,6 +2339,7 @@ mod submission_tests {
             workflow_sha256: "hash".into(),
             workflow_manifest_sha256: None,
             rerun_of: None,
+            derived_from: None,
             generation_mode: GenerationMode::Generic,
             status: RunStatus::Completed,
             parameters: serde_json::json!({}),
@@ -2503,6 +2519,7 @@ mod submission_tests {
                         workflow_sha256: "hash".into(),
                         workflow_manifest_sha256: None,
                         rerun_of: None,
+                        derived_from: None,
                         generation_mode: GenerationMode::Generic,
                         status: RunStatus::Submitting,
                         parameters: serde_json::json!({}),
@@ -2585,7 +2602,66 @@ mod submission_tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migration_from_version_17_adds_an_empty_derived_from_and_keeps_every_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        let connection = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..17] {
+            connection.execute_batch(migration).unwrap();
+        }
+        connection
+            .pragma_update(None, "user_version", 17_i64)
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO runs (id, prompt_id, client_id, workflow_id, workflow_version, workflow_sha256, generation_mode, status, parameters_json, output_dir, created_at, updated_at, rerun_of)
+                 VALUES ('source', 'p1', 'c', 'w', '1', 'h', 'generic', 'completed', '{}', 'o', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', NULL);
+                 INSERT INTO runs (id, prompt_id, client_id, workflow_id, workflow_version, workflow_sha256, generation_mode, status, parameters_json, output_dir, created_at, updated_at, rerun_of)
+                 VALUES ('again', 'p2', 'c', 'w', '1', 'h', 'generic', 'completed', '{\"seed\":1}', 'o', '2026-01-01T00:00:01+00:00', '2026-01-01T00:00:01+00:00', 'source');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let repository = RunRepository::open(&path).unwrap();
+        let source = repository.get("source").unwrap();
+        let again = repository.get("again").unwrap();
+        assert_eq!((source.derived_from, again.derived_from), (None, None));
+        assert_eq!(again.rerun_of.as_deref(), Some("source"));
+        assert_eq!(again.parameters, serde_json::json!({"seed": 1}));
+        let mut derived = NewRun {
+            id: "derived".into(),
+            prompt_id: "p3".into(),
+            client_id: "c".into(),
+            workflow_id: "w".into(),
+            workflow_version: "1".into(),
+            workflow_sha256: "h".into(),
+            workflow_manifest_sha256: None,
+            rerun_of: None,
+            derived_from: Some("source".into()),
+            generation_mode: GenerationMode::Generic,
+            status: RunStatus::Queued,
+            parameters: serde_json::json!({}),
+            output_dir: "o".into(),
+        };
+        let stored = repository.insert(&derived).unwrap();
+        assert_eq!(stored.derived_from.as_deref(), Some("source"));
+        assert_eq!(stored.rerun_of, None);
+        derived.id = "orphan".into();
+        derived.prompt_id = "p4".into();
+        derived.derived_from = Some("no-such-run".into());
+        assert!(
+            repository.insert(&derived).is_err(),
+            "a derived run must name a run that exists"
+        );
+        let version: i64 = Connection::open(&path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 18);
     }
 
     #[test]

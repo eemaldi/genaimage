@@ -8,7 +8,7 @@ use serde::{
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::{RunStatus, WorkflowInheritedInput};
+use crate::{CharacterLink, RunStatus, WorkflowInheritedInput, WorkflowValueSource};
 
 /// A pinned batch of runs: a base set of explicit values plus one sweep. Each
 /// item becomes an ordinary run. Used by both preview and submission.
@@ -29,6 +29,18 @@ pub struct SubmitBatchRequest {
     /// truncated, if the sweep expands to more items than this or than the
     /// server limit.
     pub max_items: usize,
+    /// A checkpoint profile to layer beneath the preset and explicit values,
+    /// exactly as for a single run. Never implied; a swept checkpoint is
+    /// matched per item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_profile: Option<String>,
+    /// Revision of the reviewed profile; valid only with `checkpoint_profile`.
+    /// A changed profile is refused with 409 and nothing is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_profile_revision: Option<String>,
+    /// The character spec version every item run is submitted against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character: Option<CharacterLink>,
 }
 
 /// Exactly one of `seeds` or `grid`.
@@ -113,8 +125,22 @@ pub struct BatchPreviewItem {
     pub parameters: BTreeMap<String, Value>,
     /// The swept values alone.
     pub sweep_values: BTreeMap<String, Value>,
-    /// The values the run will record: preset, explicit values and workflow defaults.
+    /// The values the run will record: preset, checkpoint profile, explicit
+    /// values and workflow defaults.
     pub effective_parameters: BTreeMap<String, Value>,
+    /// Where each parameter's value comes from; shared and swept explicit
+    /// values are `user`.
+    pub value_sources: BTreeMap<String, WorkflowValueSource>,
+}
+
+/// The checkpoint profile a batch applies, as resolved when it was reviewed.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct BatchProfilePin {
+    pub id: String,
+    pub revision: String,
+    /// Profile values naming parameters the workflow lacks; not applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
@@ -129,6 +155,10 @@ pub struct BatchPreviewResponse {
     /// sets the same parameters, so they are the same for all items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inherited_inputs: Vec<WorkflowInheritedInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_profile: Option<BatchProfilePin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character: Option<CharacterLink>,
     pub items: Vec<BatchPreviewItem>,
 }
 
@@ -201,6 +231,12 @@ pub struct BatchResponse {
     pub parameters: BTreeMap<String, Value>,
     pub sweep: BatchSweep,
     pub max_items: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_profile_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character: Option<CharacterLink>,
     pub items: Vec<BatchItemResponse>,
 }
 

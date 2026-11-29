@@ -38,6 +38,21 @@ use crate::{
 mod batches;
 pub use batches::{BatchCreation, BatchDriver, RunObserver};
 
+/// Where long-lived work started on behalf of a request, such as the driver
+/// of an assistant's variation batch, runs: on a task the host tracks and
+/// drains at shutdown, with the host's shutdown and deadline tokens. The
+/// server installs one; without one callers use plain tasks and tokens that
+/// are never cancelled.
+pub trait TaskHost: Send + Sync {
+    /// Asks work to finish the item in flight and stop.
+    fn shutdown(&self) -> CancellationToken;
+    /// Ends waits on ComfyUI, so an item in flight settles as unknown.
+    fn deadline(&self) -> CancellationToken;
+    /// Runs `task` on a tracked task. `false` means the host is shutting down
+    /// and did not run it.
+    fn spawn(&self, task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>) -> bool;
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RunRequest {
     pub workflow: String,
@@ -96,6 +111,9 @@ fn submission_fingerprint(request: &SubmissionRequest) -> Result<String> {
         // Keep existing fingerprints stable. The tuple cannot serialise as a submit body.
         SubmissionRequest::New(request) => serde_json::to_vec(request)?,
         SubmissionRequest::Rerun(id) => serde_json::to_vec(&("rerun", id))?,
+        SubmissionRequest::Derived { request, from } => {
+            serde_json::to_vec(&("derived_from", from, request))?
+        }
     };
     Ok(hex::encode(Sha256::digest(bytes)))
 }
@@ -103,6 +121,26 @@ fn submission_fingerprint(request: &SubmissionRequest) -> Result<String> {
 enum SubmissionRequest {
     New(RunRequest),
     Rerun(String),
+    /// A new, ordinary request recorded as derived from another run. It is
+    /// never a verified re-run, so `rerun_of` stays empty.
+    Derived {
+        request: RunRequest,
+        from: String,
+    },
+}
+
+/// A run's verified recorded request: the resolved parameter values it ran
+/// with, its preset and the checkpoint profile it pinned.
+#[derive(Clone, Debug)]
+pub struct RecordedRun {
+    pub run: RunRecord,
+    pub workflow_revision: String,
+    pub preset: Option<String>,
+    pub checkpoint_profile: Option<String>,
+    pub checkpoint_profile_revision: Option<String>,
+    pub parameters: BTreeMap<String, Value>,
+    /// The image inputs the source run recorded, with their digests.
+    pub source_inputs: Vec<InputFileRecord>,
 }
 
 #[derive(Deserialize)]
@@ -324,6 +362,7 @@ pub struct Harness {
     events: EventBus,
     last_health: Arc<Mutex<Option<Value>>>,
     database_identity: PathBuf,
+    task_host: Arc<std::sync::OnceLock<Arc<dyn TaskHost>>>,
 }
 
 impl std::fmt::Debug for Harness {
@@ -337,6 +376,16 @@ impl std::fmt::Debug for Harness {
 }
 
 impl Harness {
+    /// Installs the host for long-lived work. Shared by every clone; the first
+    /// host wins.
+    pub fn set_task_host(&self, host: Arc<dyn TaskHost>) {
+        let _ = self.task_host.set(host);
+    }
+
+    pub fn task_host(&self) -> Option<Arc<dyn TaskHost>> {
+        self.task_host.get().cloned()
+    }
+
     pub fn new(config: ResolvedConfig, backend: Arc<dyn ImageBackend>) -> Result<Self> {
         Self::with_event_bus(config, backend, EventBus::default())
     }
@@ -360,6 +409,7 @@ impl Harness {
             backend,
             events,
             last_health: Arc::new(Mutex::new(None)),
+            task_host: Arc::default(),
             database_identity,
         })
     }
@@ -948,6 +998,154 @@ impl Harness {
             .await
     }
 
+    /// Submits an ordinary keyed request recorded as derived from `from`. The
+    /// request is validated and pinned like any other; `from` only names the
+    /// run it was proposed from and must exist. Dropping the caller does not
+    /// cancel the attempt.
+    pub async fn submit_keyed_derived(
+        &self,
+        key: String,
+        request: RunRequest,
+        from: String,
+    ) -> Result<KeyedSubmission> {
+        let harness = self.clone();
+        tokio::spawn(async move {
+            harness
+                .submit_keyed_request(
+                    key,
+                    SubmissionRequest::Derived { request, from },
+                    None,
+                    &CancellationToken::new(),
+                )
+                .await
+        })
+        .await
+        .map_err(transition_task_error)?
+    }
+
+    /// The run recorded under `key` for exactly this derived request. Another
+    /// request under the key, including another source, is an idempotency
+    /// conflict.
+    pub async fn find_keyed_derived_submission(
+        &self,
+        key: String,
+        request: RunRequest,
+        from: &str,
+    ) -> Result<Option<KeyedSubmission>> {
+        let fingerprint = submission_fingerprint(&SubmissionRequest::Derived {
+            request,
+            from: from.to_owned(),
+        })?;
+        let Some(run) = self
+            .repository
+            .as_async()
+            .find_submission(key, fingerprint)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(KeyedSubmission {
+            run: self.recover_submission(run).await?.0,
+            replayed: true,
+        }))
+    }
+
+    /// The run recorded under `key` if it was derived from `from`, without
+    /// comparing the request, which the caller can no longer rebuild. Use
+    /// `find_keyed_derived_submission` whenever the request is available.
+    pub async fn find_derived_submission(
+        &self,
+        key: String,
+        from: &str,
+    ) -> Result<Option<KeyedSubmission>> {
+        let Some(run) = self
+            .repository
+            .as_async()
+            .run_for_submission_key(key)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if run.derived_from.as_deref() != Some(from) {
+            return Err(HarnessError::IdempotencyConflict);
+        }
+        Ok(Some(KeyedSubmission {
+            run: self.recover_submission(run).await?.0,
+            replayed: true,
+        }))
+    }
+
+    /// What a run was submitted with, read from its verified provenance, for
+    /// proposing a changed copy. Nothing is rebuilt from current workflow data:
+    /// the values are the recorded, resolved ones, and a run whose recorded
+    /// request cannot be verified is refused.
+    pub async fn recorded_run(&self, run_id: &str) -> Result<RecordedRun> {
+        let run = self.repository.as_async().get(run_id).await?;
+        let (_, provenance) = self.rerun_provenance(&run)?;
+        if provenance.parameters != run.parameters {
+            return Err(MISSING_PROVENANCE);
+        }
+        let workflow_revision = run.workflow_revision().ok_or(MISSING_PROVENANCE)?;
+        let parameters =
+            serde_json::from_value(run.parameters.clone()).map_err(|_| MISSING_PROVENANCE)?;
+        Ok(RecordedRun {
+            workflow_revision,
+            preset: provenance.preset,
+            checkpoint_profile: provenance.checkpoint_profile,
+            checkpoint_profile_revision: provenance.checkpoint_profile_revision,
+            parameters,
+            source_inputs: provenance.source_inputs,
+            run,
+        })
+    }
+
+    /// Checks that every image input a changed copy carries over from its
+    /// source is still the file the source ran with: an upload's digest and
+    /// size, or the digest and size of the file now at a recorded path.
+    /// `replaced` names the image parameters the copy sets itself, which are
+    /// checked on their own path. A missing or changed file refuses the copy.
+    pub async fn verify_carried_inputs(
+        &self,
+        recorded: &RecordedRun,
+        replaced: &BTreeSet<String>,
+    ) -> Result<()> {
+        let changed = |parameter: &str| {
+            HarnessError::RunConflict(format!(
+                "The source run's image for '{parameter}' is missing or changed since that run, so it cannot be carried over. Attach the image again in the changes, or propose a fresh run. Nothing was written."
+            ))
+        };
+        let store = self.uploads();
+        for record in recorded
+            .source_inputs
+            .iter()
+            .filter(|record| !replaced.contains(&record.parameter))
+        {
+            let (digest, size) = if let Some(id) = &record.upload_id {
+                let metadata = store
+                    .metadata(id)
+                    .await
+                    .map_err(|_| changed(&record.parameter))?
+                    .ok_or_else(|| changed(&record.parameter))?;
+                // The stored bytes must still be the ones that were uploaded.
+                store
+                    .verified_bytes(&metadata)
+                    .await
+                    .map_err(|_| changed(&record.parameter))?;
+                (metadata.sha256, metadata.byte_size)
+            } else {
+                let path =
+                    resolve_input_path(&self.config.workspace, Path::new(&record.source_path));
+                media::blocking(move || hash_local_input(&path))
+                    .await
+                    .map_err(|_| changed(&record.parameter))?
+            };
+            if digest != record.sha256 || size != record.byte_size {
+                return Err(changed(&record.parameter));
+            }
+        }
+        Ok(())
+    }
+
     /// The submission already recorded under `key` for exactly this request,
     /// without validating the request again. `None` means nothing was recorded.
     pub async fn find_keyed_submission(
@@ -1306,8 +1504,13 @@ impl Harness {
     ) -> Result<KeyedSubmission> {
         let repository = self.repository.as_async();
         let mut recorded_profile: Option<(String, Option<String>)> = None;
+        let mut derived_from = None;
         let (request, source) = match submission {
             SubmissionRequest::New(request) => (request, None),
+            SubmissionRequest::Derived { request, from } => {
+                derived_from = Some(from);
+                (request, None)
+            }
             SubmissionRequest::Rerun(id) => {
                 let run = repository.get(&id).await?;
                 let (manifest_hash, provenance) = self.rerun_provenance(&run)?;
@@ -1464,6 +1667,7 @@ impl Harness {
             workflow_sha256: loaded.workflow_sha256.clone(),
             workflow_manifest_sha256: Some(loaded.manifest_sha256.clone()),
             rerun_of,
+            derived_from,
             generation_mode: GenerationMode::Generic,
             status: RunStatus::Submitting,
             parameters: parameters.clone(),
@@ -2316,6 +2520,22 @@ fn open_local_input(path: &Path) -> Result<File> {
             crate::safe_file::open_regular_beneath(parent, parent, Path::new(name))
         })
         .ok_or(HarnessError::MediaIntegrity)
+}
+
+fn hash_local_input(path: &Path) -> Result<(String, u64)> {
+    let mut file = open_local_input(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut size = 0_u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        size += read as u64;
+    }
+    Ok((hex::encode(hasher.finalize()), size))
 }
 
 fn local_input_filename(path: &Path) -> Result<String> {

@@ -31,7 +31,10 @@ Rules that clients must keep, because the server enforces them:
   returns 409 (`urn:genaimage:problem:template-changed`). A render submits
   nothing and the run record keeps the final prompt only.
 - Use one idempotency key per reviewed request and retry with the same key.
-- Use `POST /runs/{id}/rerun` for an identical re-run.
+- Use `POST /runs/{id}/rerun` for an identical re-run. A run the assistant
+  created from another with changed values (`rerun_with_changes`) is an ordinary
+  run that records the source in `derived_from`; `rerun_of` is only for
+  verified identical re-runs.
 - Preview a batch, show its item count and confirm it before submitting; a
   batch is always pinned to a `workflow_revision` and states an explicit
   `max_items`. Never truncate a rejected sweep to fit.
@@ -44,8 +47,13 @@ Rules that clients must keep, because the server enforces them:
   `POST /runs`. The link is verified before anything is written (404 and no run
   otherwise), recorded in the run, `preflight.json` and the manifest, copied by
   a re-run and shown in run details and lists. It never changes what is
-  generated. Batches carry no link, and a `character` field on a batch is a
-  422.
+  generated. A batch carries the same optional `character`,
+  `checkpoint_profile` and `checkpoint_profile_revision` fields, validated
+  before anything is written (404 unknown character or spec version, 409
+  changed profile, 400 a revision without its profile) and applied to every item
+  run, so each item records them in its provenance and manifest and appears in
+  `GET /characters/{id}/runs` and the character's outputs. A batch preview
+  names the profile pin and character and gives every item's `value_sources`.
 - Mutating browser requests need a same-origin `Origin`; there is no CORS.
 
 ## Characters

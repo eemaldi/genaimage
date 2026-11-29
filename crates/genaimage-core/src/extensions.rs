@@ -184,6 +184,18 @@ pub trait AssistantTool: Send + Sync {
     async fn preview(&self, _arguments: &Value) -> Result<Option<Value>> {
         Ok(None)
     }
+    /// The preview for one confirmation. A tool that derives a value from the
+    /// confirmation ID, such as the seeds of a variation batch, overrides this;
+    /// the runtime uses it for every preview of that confirmation (the card,
+    /// each edit and every decision), so the derived value never changes. The
+    /// default ignores the ID.
+    async fn preview_for(
+        &self,
+        _confirmation_id: &str,
+        arguments: &Value,
+    ) -> Result<Option<Value>> {
+        self.preview(arguments).await
+    }
     async fn invoke(&self, context: ToolContext, arguments: Value) -> Result<Value>;
 }
 

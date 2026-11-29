@@ -159,6 +159,7 @@ async fn filters_replay_and_live_events_by_run_id() {
             workflow_manifest_sha256: None,
             resolved_workflow_sha256: None,
             rerun_of: None,
+            derived_from: None,
             preflight_sha256: None,
             generation_mode: Default::default(),
             status: RunStatus::Queued,

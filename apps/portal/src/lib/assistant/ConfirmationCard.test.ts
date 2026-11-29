@@ -227,6 +227,26 @@ it('rejects with an optional reason', async () => {
   ).toBeTruthy();
 });
 
+it('words the reject dialog of a cancellation as a cancellation, not a run', async () => {
+  mockDecided('rejected');
+  const user = userEvent.setup();
+  render(ConfirmationCard, {
+    confirmation: cancelConfirmation(),
+    conversationId: 'conversation-1',
+  });
+  await user.click(screen.getByRole('button', { name: 'Reject' }));
+  const dialog = screen.getByRole('dialog', {
+    name: 'Reject proposed cancellation',
+  });
+  expect(within(dialog).getByText(/does not cancel the run/)).toBeTruthy();
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Reject cancellation' }),
+  );
+  expect(
+    await screen.findByText('Rejected. No cancellation was requested.'),
+  ).toBeTruthy();
+});
+
 it('shows a 409 replacement preview and requires a fresh explicit confirmation', async () => {
   const replacement = parseAssistantJson(
     previewText.replace('revision-1', 'revision-2').replace('2.0', '3.0'),
@@ -651,4 +671,142 @@ it('names the run written under an unknown submission outcome', () => {
   expect(
     screen.queryByText('The backend confirmed the submitted run.'),
   ).toBeNull();
+});
+
+const variationsPreviewText = `{
+  "workflow_id":"gen-flow","workflow_revision":"revision-1","preset":"portrait",
+  "checkpoint_profile":{"id":"base","revision":"sha256:abc","ignored":[]},
+  "character":{"id":"char-1","name":"Mara","spec_version":1,"latest_spec_version":1},
+  "sweep":{"kind":"count","parameter":"seed","values":[18446744073709551615,7],
+    "generated":true,"derivation":"2 seeds generated from this confirmation's ID"},
+  "item_count":2,"max_items":16,
+  "items":[
+    {"index":0,"differs":{"seed":18446744073709551615}},
+    {"index":1,"differs":{"seed":7}}
+  ],
+  "shared_values":[
+    {"parameter":"cfg","value":2.0,"source":"checkpoint_profile","checkpoint_profile":"base"},
+    {"parameter":"steps","value":30,"source":"preset"}
+  ],
+  "inherited_inputs":[{"parameter":"shift","node":"3","input":"shift","value":-0.0,"source":"workflow"}],
+  "issues":[]
+}`;
+
+function variationsConfirmation(overrides: Partial<Confirmation> = {}) {
+  return confirmation({
+    tool: 'submit_variations',
+    arguments: { sweep: { count: 2 } },
+    preview: parseAssistantJson(variationsPreviewText),
+    ...overrides,
+  });
+}
+
+it('lists every variation with its exact differing value and the shared values with their sources', () => {
+  render(ConfirmationCard, {
+    confirmation: variationsConfirmation(),
+    conversationId: 'conversation-1',
+  });
+  expect(
+    screen.getByRole('heading', { name: 'Create variations' }),
+  ).toBeTruthy();
+  expect(screen.getByText('Not submitted.')).toBeTruthy();
+  expect(screen.getByText('seed = 18446744073709551615')).toBeTruthy();
+  expect(screen.getByText('seed = 7')).toBeTruthy();
+  expect(screen.getByText('2.0')).toBeTruthy();
+  expect(screen.getByText('checkpoint profile base')).toBeTruthy();
+  expect(screen.getByText('-0.0')).toBeTruthy();
+  expect(screen.getByText('sha256:abc')).toBeTruthy();
+  expect(
+    screen.getByText(/2 seeds generated from this confirmation/),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole('button', { name: 'Create variations' }),
+  ).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Confirm run' })).toBeNull();
+});
+
+it('words the reject dialog of variations as variations', async () => {
+  mockDecided('rejected');
+  const user = userEvent.setup();
+  render(ConfirmationCard, {
+    confirmation: variationsConfirmation(),
+    conversationId: 'conversation-1',
+  });
+  await user.click(screen.getByRole('button', { name: 'Reject' }));
+  const dialog = screen.getByRole('dialog', {
+    name: 'Reject proposed variations',
+  });
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Reject variations' }),
+  );
+  expect(
+    await screen.findByText('Rejected. No variation was submitted.'),
+  ).toBeTruthy();
+});
+
+it.each([
+  [
+    false,
+    /The backend accepted every variation\. They are queued, not finished\./,
+  ],
+  [true, /still being submitted and are not yet confirmed as queued/],
+])(
+  'reports variations in progress=%s without calling any run finished',
+  async (inProgress, wording) => {
+    mockSettled('submit_variations', 'succeeded', {
+      batch_id: 'batch-1',
+      state: inProgress ? 'submitting' : 'submitted',
+      in_progress: inProgress,
+      note: 'Check run_status for each run_id.',
+      items: [
+        { index: 0, run_id: 'run-1', status: 'queued' },
+        { index: 1, run_id: 'run-2', status: 'queued' },
+      ],
+    });
+    const user = userEvent.setup();
+    render(ConfirmationCard, {
+      confirmation: variationsConfirmation(),
+      conversationId: 'conversation-1',
+    });
+    await user.click(screen.getByRole('button', { name: 'Create variations' }));
+    expect(await screen.findByText(wording)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'run-1' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'run-2' })).toBeTruthy();
+    expect(screen.getAllByText('queued')).toHaveLength(2);
+    expect(
+      screen.queryByText('The backend confirmed the submitted run.'),
+    ).toBeNull();
+  },
+);
+
+it('shows the diff against the source run, and the carried image inputs', () => {
+  const text = submitPreviewText.replace(
+    '"issues":[]',
+    `"source_run":{"run_id":"run-source"},
+     "diff":[{"parameter":"strength","before":2.0,"after":3.5,"source":"user"},
+             {"parameter":"seed","before":9007199254740993,"after":18446744073709551615,"source":"user"}],
+     "character_source":"source_run","character_change":null,
+     "carried_image_inputs":[{"parameter":"reference","value":"sha256:img"}],
+     "issues":[]`,
+  );
+  render(ConfirmationCard, {
+    confirmation: confirmation({
+      tool: 'rerun_with_changes',
+      arguments: { run_id: 'run-source', changes: {} },
+      preview: parseAssistantJson(text),
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(
+    screen.getByRole('heading', { name: 'Run with changes' }),
+  ).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'run-source' })).toBeTruthy();
+  expect(screen.getByText('3.5')).toBeTruthy();
+  expect(screen.getByText('18446744073709551615')).toBeTruthy();
+  expect(
+    screen.getByText(
+      /carried unchanged from the source run: reference sha256:img/,
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Run with changes' })).toBeTruthy();
 });

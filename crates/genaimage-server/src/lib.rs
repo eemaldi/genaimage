@@ -24,7 +24,7 @@ use axum::{
 use genaimage_core::{
     assistant::{ConversationService, PromptTemplates},
     models::{LlmModelManager, PullRegistry},
-    Event, Harness, HarnessError, LlmRoles, ReceiveError, RunRecord, RunStatus,
+    Event, Harness, HarnessError, LlmRoles, ReceiveError, RunRecord, RunStatus, TaskHost,
 };
 use genaimage_llm::{
     OllamaModelManager, OpenAiCompatibleProvider, OpenAiCompatibleProviderOptions,
@@ -79,6 +79,36 @@ struct Lifecycle {
     monitors: Mutex<HashSet<String>>,
 }
 
+impl Lifecycle {
+    fn spawn_task<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> Option<JoinHandle<T>> {
+        let _admission = self.admission.lock().expect("task admission lock");
+        if self.shutdown.is_cancelled() {
+            return None;
+        }
+        Some(self.tasks.spawn(future))
+    }
+}
+
+/// Lets core tools start work that the server tracks and drains at shutdown.
+struct LifecycleHost(Arc<Lifecycle>);
+
+impl TaskHost for LifecycleHost {
+    fn shutdown(&self) -> CancellationToken {
+        self.0.shutdown.clone()
+    }
+
+    fn deadline(&self) -> CancellationToken {
+        self.0.deadline.clone()
+    }
+
+    fn spawn(&self, task: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>) -> bool {
+        self.0.spawn_task(task).is_some()
+    }
+}
+
 struct MonitorRegistration(Arc<Lifecycle>, String);
 
 impl Drop for MonitorRegistration {
@@ -100,6 +130,7 @@ impl AppState {
         )
         .with_uploads(harness.uploads());
         let lifecycle = Arc::<Lifecycle>::default();
+        harness.set_task_host(Arc::new(LifecycleHost(lifecycle.clone())));
         // LLM endpoint settings need a restart, so the startup configuration is the live one.
         let llm = &harness.config().llm;
         let (model_manager, model_manager_error) = if llm.base_url.is_empty() {
@@ -196,15 +227,7 @@ impl AppState {
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Option<JoinHandle<T>> {
-        let _admission = self
-            .lifecycle
-            .admission
-            .lock()
-            .expect("task admission lock");
-        if self.lifecycle.shutdown.is_cancelled() {
-            return None;
-        }
-        Some(self.lifecycle.tasks.spawn(future))
+        self.lifecycle.spawn_task(future)
     }
 
     fn ensure_run_monitor(&self, harness: Arc<Harness>, id: String) {
@@ -245,7 +268,7 @@ impl AppState {
                 match received {
                     Ok(envelope) => match envelope.event {
                         Event::RunQueued { run } | Event::RunStarted { run } => {
-                            state.monitor_if_in_flight(&run);
+                            state.monitor_if_still_in_flight(&run.id).await;
                         }
                         _ => {}
                     },
@@ -271,8 +294,20 @@ impl AppState {
         }
     }
 
+    /// An event describes the run as it was when it was published, and may
+    /// reach this task after the run finished, so the stored status decides.
+    async fn monitor_if_still_in_flight(&self, run_id: &str) {
+        match self.harness().repository().as_async().get(run_id).await {
+            Ok(run) => self.monitor_if_in_flight(&run),
+            Err(error) => {
+                tracing::warn!(run_id, %error, "Could not re-read a run that needs monitoring");
+            }
+        }
+    }
+
+    /// Scans only the runs that have not finished, however many runs exist.
     async fn monitor_in_flight_runs(&self) {
-        match self.harness().repository().as_async().list(500).await {
+        match self.harness().repository().as_async().active().await {
             Ok(runs) => runs.iter().for_each(|run| self.monitor_if_in_flight(run)),
             Err(error) => {
                 tracing::warn!(%error, "Could not scan for runs that need monitoring");

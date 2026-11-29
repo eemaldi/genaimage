@@ -115,7 +115,11 @@ each role is available and why not.
 - A profile is named with its revision, and a character with its spec version;
   the preview shows every value with its source. `cancel_run` pauses the same
   way, and its success means the cancellation was requested (`cancelling`), not
-  that the run is cancelled until `run_status` says so.
+  that the run is cancelled until `run_status` says so. `submit_variations`
+  (up to 16 runs differing in one swept parameter; a `count` gets server-derived
+  seeds that the card shows) and `rerun_with_changes` (a changed copy of an
+  earlier run, pinned to that run's workflow revision, recorded as
+  `derived_from`) pause the same way; a queued variation is not a finished one.
 - `outcome_unknown` means the submission must be reconciled through Jobs; it
   is never a success and must not be resubmitted blindly.
 - Vision review writes append-only annotations labelled as model opinion. They

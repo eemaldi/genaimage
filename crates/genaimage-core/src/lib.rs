@@ -48,6 +48,6 @@ pub use llm_roles::{
     AssistantUnavailable, LlmCapability, LlmHealthSnapshot, LlmModelSnapshot, LlmRole,
     LlmRoleBinding, LlmRoleHealth, LlmRoleStatus, LlmRoles, LLM_PROVIDER,
 };
-pub use orchestrator::{Harness, KeyedSubmission, RunRequest};
+pub use orchestrator::{Harness, KeyedSubmission, RunRequest, TaskHost};
 pub use persistence::{RunRecord, RunStatus};
 pub use workflow::{LoadedWorkflow, ParameterKind, WorkflowManifest};

@@ -254,11 +254,15 @@ work must reuse it.
 Chat has no HTTP handler to start a run monitor, so the listener starts a
 lifecycle-tracked subscriber on the event bus before it accepts requests. It
 calls the idempotent `ensure_run_monitor` for every run in a `run_queued` or
-`run_started` event whose status is `queued`, `running` or `cancelling`, and
-rescans in-flight runs after a lagged or invalidated stream. A run submitted by
+`run_started` event whose stored status, re-read when the event arrives, is
+`queued`, `running` or `cancelling`, and rescans the active runs (not a page of
+recent runs) after a lagged or invalidated stream. A run submitted by
 the assistant therefore reaches its outputs, and its live events, without
 anyone calling `run_status`. Shutdown drains the subscriber with the other run
-tasks.
+tasks. A run that an earlier process left in flight is not monitored until that
+process's state is reconciled (`genaimage jobs reconcile`, or `run_status` in
+chat) or a lagged or invalidated stream triggers the scan: there is no
+termination policy for such runs yet.
 
 The serve entry point registers the built-in read and generation tools in the
 core registry. `list_workflows` and `inspect_workflow` expose the bounded local
@@ -288,13 +292,91 @@ names the run written under the confirmation ID, or tells the model to check
 `list_runs` when none exists. The preview token covers the character `name` and
 `latest_spec_version` in the preview, so a rename or a newer spec version after
 review forces a new preview before the decision is accepted. Image inputs are
-the user's: the tool descriptions forbid the assistant from choosing them, but
-code does not yet enforce it, because chat attachments and their restriction
-are pending #165.
-`cancel_run` requires confirmation too: its preview shows the run, its workflow
+the user's: the tool descriptions forbid the assistant from choosing them, and
+the runtime refuses an upload that was not attached in the conversation (see
+the upload scan below).
+`submit_variations` and `rerun_with_changes` (below) also need the full
+confirmation. `cancel_run` requires confirmation too: its preview shows the run, its workflow
 and its status, a finished run is refused, and a success means the cancellation
 was requested (the run is `cancelling` and is cancelled only when its status
-says so). `run_status` only
+says so).
+
+**Variations (`submit_variations`).** The arguments are those of `submit_run`
+plus `sweep`, which names exactly one of `seeds` (explicit integers), `count N`
+(the server generates the seeds) or `parameter` with `values` (a one-parameter
+grid), and optionally `seed_parameter` when a workflow has several seed
+parameters. A chat confirmation creates at most 16 items (`VARIATION_ITEM_CAP`;
+the batch engine's own `BATCH_ITEM_CAP` of 256 still applies underneath, and
+nothing is truncated). It builds a `BatchRequest` and runs the same validation
+as `POST /batches/preview` against the pinned revision (profile layering per
+item, character link, uploads). The preview lists `items` (`index` and the
+`differs` values), the `shared_values` with their sources, the profile pin, the
+character, the inherited inputs and the `sweep`. A swept parameter that
+`parameters` also sets is refused, naming it. Seeds for a `count` are
+derived in the preview from the confirmation ID alone: candidate `j` is the
+first eight bytes, big-endian, of `SHA-256("genaimage.variations.seed.v1" 0x00
+confirmation_id 0x00 j)` with `j` in decimal, reduced by remainder into the
+seed parameter's `minimum..=maximum`, with a missing minimum as 0 and a missing
+maximum as `u64::MAX` (only the full range keeps the raw candidate; a bound
+that is not a non-negative integer fitting `u64` is refused), and the seeds are the first
+`count` distinct candidates. The runtime allocates the confirmation ID before
+the first preview and gives it to `AssistantTool::preview_for`, which every
+preview of that confirmation (the card, each edit and each decision) uses, so
+the seeds the user saw are the seeds that run, asking for fewer gives a prefix,
+and a new confirmation gives new seeds. Invoking creates the batch with the
+confirmation ID as its idempotency key and drives it to the end of its
+submission on a task the server tracks and drains at shutdown (`TaskHost`,
+installed on the harness by the server), with the server's shutdown and
+deadline tokens, as the batch API's driver does. A host that is already
+shutting down leaves the items unsent, and the batch settles `interrupted`.
+Without a host (core tests) it runs on a plain task. A repeat returns the recorded batch (`replayed: true`) without
+sending anything again, even after the workflow changed, but only for the
+request it was recorded for. The result is `{batch_id, state, in_progress,
+item_count, items: [{index, run_id, status, submission, differs, error}],
+character, replayed, note}`; `submitted` means ComfyUI accepted every item. No
+run is reported as finished, and the note tells the model to check each run's
+status before saying whether it is queued, running or done. A batch with an item that failed, is
+unknown or was not sent is an error naming each run written, never a success.
+An interrupted invocation settles as `outcome_unknown` naming the batch written
+under the confirmation, and is never invoked again.
+
+**Changed copies (`rerun_with_changes`).** Arguments `{run_id, changes:
+{parameter: value}, character?}`. The request starts from the source run's
+verified recorded request (`Harness::recorded_run`: the checksummed
+`preflight.json`, whose resolved parameters must equal the run's): its pinned
+workflow revision, preset, profile and revision, and values. The values the
+source set explicitly (those that preset, profile and defaults would not have
+given it) become the new request's explicit values, the changes are applied on
+top, and the result must reproduce the source's resolved values plus the
+changes exactly, or the tool refuses with a note to propose afresh. If the
+source's workflow revision is no longer current the tool refuses with "The
+workflow changed since run X was submitted ... Propose a fresh run" (a state
+conflict, so a decision on a stale card is a 409), and a changed profile is
+the usual profile 409; nothing is rebuilt from current workflow data. A
+`character` argument replaces the source's link; otherwise the source's link
+is carried and the preview says which. An empty change, an unknown parameter
+or a change that leaves every value as it was is refused. The preview is the
+`submit_run` preview plus `source_run`, a `diff` of `{parameter, before, after,
+source}` (spelling exact: `2.0` to `2` is a change), `character_change`,
+`character_source` and `carried_image_inputs`. Image inputs in `changes` must
+be attached by the user in this conversation like any other; the source run's
+own image inputs are carried unchanged, because the user chose them for that
+run, and the preview lists them. Each carried input is verified first against
+the source's recorded input (an upload's stored bytes, digest and size; the
+digest and size of the file now at a recorded path), and a missing or changed
+file refuses the copy with a note to attach the image again, writing nothing.
+The preview holds nothing that changes while the card waits (the source run's
+status is deliberately absent), so a source finishing does not stale the card. Invoking submits an ordinary keyed run (the
+confirmation ID is the key; the fingerprint covers the source and the request, so
+another change or source under the key is an idempotency conflict). When the
+request can no longer be rebuilt (the workflow, profile or an image moved on),
+a run already recorded under the confirmation still answers, checked against the
+source's recorded values with the changes applied and the character link.
+that records the source in `runs.derived_from` (MIGRATION_18), the run
+manifest and `RunResponse.derived_from`. `rerun_of` is left empty, because it
+means a verified identical re-run and the portal treats it that way.
+
+`run_status` only
 exposes outputs for completed runs; `get_output` returns metadata without bytes;
 the read-only tools `list_checkpoints` (installed checkpoints with the
 profiles whose exact names match; an unreachable ComfyUI is an error),
@@ -735,6 +817,24 @@ The request body is shared by preview and submission. `workflow_revision` and
   "max_items": 2
 }
 ```
+
+A batch may also name `checkpoint_profile` with its `checkpoint_profile_revision`
+and a `character` link `{id, spec_version}`, with the rules of a single run. All
+three are omitted from the canonical request when absent, so the fingerprint of
+an unlinked batch is byte-identical to what it was before links existed. The
+character link is verified, and the profile is layered beneath the preset and
+explicit values with `layer_bindings` for each item (a swept checkpoint is
+matched per item), before anything is written; a changed profile revision is a
+409, an unknown character a 404, a revision without a profile a 400, and a
+profile that does not list an item's checkpoint a 422. Each item run then
+carries the profile and the link through the ordinary keyed run path, so they
+are recorded in `preflight.json`, the run manifest and the run record, and the
+runs show in the character's run and output queries. If the profile changes
+between review and the driver reaching an item, the driver stops with that
+reason and the remaining items are `not_submitted`. The preview adds the
+profile pin, the character and a `value_sources` map per item (`default`,
+`checkpoint_profile`, `preset` or `user`). No migration is needed: the link is
+part of the stored request and each run records it in its own columns.
 
 `sweep` is exactly one of `{"seeds": {"parameter": "<seed parameter>", "values":
 [...]}}`, an explicit list for a parameter of kind `seed`, or `{"grid":

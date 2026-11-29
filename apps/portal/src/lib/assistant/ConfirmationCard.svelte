@@ -13,7 +13,10 @@
   import {
     asCancelPreview,
     asRecord,
+    asRerunPreview,
     asRunProposal,
+    asVariationsPreview,
+    asVariationsResult,
     CANCELLATION_REQUESTED,
     characterIsOutdated,
     compactPreview,
@@ -99,6 +102,18 @@
   );
   const isCancel = $derived(confirmation.tool === 'cancel_run');
   const cancel = $derived(isCancel ? asCancelPreview(preview) : undefined);
+  const isVariations = $derived(confirmation.tool === 'submit_variations');
+  const variations = $derived(
+    isVariations ? asVariationsPreview(preview) : undefined,
+  );
+  const batch = $derived(
+    isVariations ? asVariationsResult(invocationResult) : undefined,
+  );
+  const rerun = $derived(
+    confirmation.tool === 'rerun_with_changes'
+      ? asRerunPreview(preview)
+      : undefined,
+  );
   const proposal = $derived(
     isCancel || compact ? undefined : asRunProposal(preview),
   );
@@ -430,9 +445,11 @@
             ? CANCELLATION_REQUESTED
             : compact
               ? (written ?? 'The backend marked the invocation succeeded.')
-              : outcome.inProgress
-                ? 'The submission is in progress and is not yet confirmed as queued.'
-                : 'The backend confirmed the submitted run.'
+              : isVariations
+                ? 'The variations were recorded. They are queued or still being submitted, not finished.'
+                : outcome.inProgress
+                  ? 'The submission is in progress and is not yet confirmed as queued.'
+                  : 'The backend confirmed the submitted run.'
           : finalStatus === 'rejected'
             ? 'The proposal was rejected.'
             : 'The server response was received.';
@@ -582,6 +599,42 @@
           available. Check Jobs.
         </p>
       {/if}
+    {:else if status === 'succeeded' && batch}
+      {#if batch.items.length === 0}
+        <p role="status">
+          The backend marked the invocation succeeded, but no runs were
+          reported. Check Jobs.
+        </p>
+      {:else if batch.inProgress}
+        <p role="status">
+          Some variations are still being submitted and are not yet confirmed as
+          queued. Check each run's status.
+        </p>
+      {:else}
+        <p class="success" role="status">
+          The backend accepted every variation. They are queued, not finished.
+        </p>
+      {/if}
+      {#if batch.note}<p class="note">{batch.note}</p>{/if}
+      <ul class="variations">
+        {#each batch.items as item (item.index)}
+          <li>
+            Item {item.index}:
+            {#if item.runId}
+              <a href={`#/runs/${encodeURIComponent(item.runId)}`}
+                >{item.runId}</a
+              >
+            {:else}
+              no run
+            {/if}
+            <span class="source">{item.status}</span>
+            {#if item.error}<span class="error-text">{item.error}</span>{/if}
+          </li>
+        {/each}
+      </ul>
+      {#if batch.batchId}
+        <p class="note">Batch <code>{batch.batchId}</code></p>
+      {/if}
     {:else if status === 'succeeded' && runId && outcome.inProgress}
       <p role="status">
         The submission is in progress and is not yet confirmed as queued. Check
@@ -659,6 +712,37 @@
         says so.
       </p>
     {:else if proposal}
+      {#if rerun}
+        <p class="label">
+          Changes against run
+          <a href={`#/runs/${encodeURIComponent(rerun.sourceRunId)}`}
+            >{rerun.sourceRunId}</a
+          >
+        </p>
+        <dl class="parameters">
+          {#each rerun.diff as row (row.parameter)}
+            <dt>{row.parameter}</dt>
+            <dd>
+              <code>{row.before}</code> → <code>{row.after}</code>
+              {#if row.source}<span class="source">{row.source}</span>{/if}
+            </dd>
+          {/each}
+          {#if rerun.characterChange}
+            <dt>character</dt>
+            <dd>
+              {rerun.characterChange.before} → {rerun.characterChange.after}
+            </dd>
+          {/if}
+        </dl>
+        {#if rerun.carriedImages.length}
+          <p class="note">
+            Image inputs carried unchanged from the source run:
+            {rerun.carriedImages
+              .map((image) => `${image.parameter} ${image.value}`)
+              .join(', ')}
+          </p>
+        {/if}
+      {/if}
       <dl class="pinned">
         <dt>Workflow</dt>
         <dd><code>{proposal.workflow_id}</code></dd>
@@ -707,6 +791,55 @@
           </dl>
         {/if}
       </div>
+    {:else if variations}
+      <dl class="pinned">
+        <dt>Workflow</dt>
+        <dd>
+          <code>{asRecord(preview)?.workflow_id}</code>
+          revision <code>{asRecord(preview)?.workflow_revision}</code>
+        </dd>
+        <dt>Preset</dt>
+        <dd><code>{asRecord(preview)?.preset ?? '(none)'}</code></dd>
+      </dl>
+      {@render pinList(pins, true)}
+      <p class="label">
+        {variations.itemCount} variations of <code>{variations.parameter}</code>
+        ({variations.kind})
+      </p>
+      {#if variations.derivation}<p class="note">
+          {variations.derivation}
+        </p>{/if}
+      <ol class="variations">
+        {#each variations.items as item (item.index)}
+          <li>
+            {#each item.differs as difference (difference.parameter)}
+              <code>{difference.parameter} = {difference.value}</code>
+            {/each}
+          </li>
+        {/each}
+      </ol>
+      <p class="label">Shared by every item</p>
+      <dl class="parameters">
+        {#each variations.shared as row (row.parameter)}
+          <dt>{row.parameter}</dt>
+          <dd>
+            <code>{formatExactJson(row.value, 0)}</code>
+            <span class="source">{sourceLabel(row.source, row.profile)}</span>
+          </dd>
+        {/each}
+      </dl>
+      {#if pins.inherited.length}
+        <p class="label">Inherited workflow inputs, also submitted</p>
+        <dl class="parameters">
+          {#each pins.inherited as row (row.parameter)}
+            <dt>{row.parameter}</dt>
+            <dd>
+              <code>{formatExactJson(row.value, 0)}</code>
+              <span class="source">{row.source}</span>
+            </dd>
+          {/each}
+        </dl>
+      {/if}
     {:else if compactView}
       {#if compactView.headline}<p class="headline">
           {compactView.headline}
@@ -884,9 +1017,7 @@
   ></textarea>
   <div class="actions">
     <Button onclick={() => (rejectOpen = false)}>Keep reviewing</Button>
-    <Button disabled={busy} onclick={reject}
-      >{compact ? 'Dismiss proposal' : 'Reject proposal'}</Button
-    >
+    <Button disabled={busy} onclick={reject}>{copy.rejectConfirm}</Button>
   </div>
 </Dialog>
 
@@ -909,6 +1040,13 @@
   }
   .headline {
     font-weight: var(--weight-strong);
+  }
+  .variations {
+    display: grid;
+    gap: var(--space-1);
+    margin: 0;
+    padding-left: var(--space-4);
+    overflow-wrap: anywhere;
   }
   .raw summary {
     cursor: pointer;

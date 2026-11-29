@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    characters::CharacterLink,
     exact_number::json_values_equal,
     persistence::{BatchItemState, BatchRecord, BatchState, RunRecord, RunStatus},
-    workflow::ParameterError,
+    workflow::{ParameterError, ValueSource},
     HarnessError, Result,
 };
 
@@ -36,6 +37,16 @@ pub struct BatchRequest {
     pub parameters: BTreeMap<String, Value>,
     pub sweep: BatchSweep,
     pub max_items: usize,
+    /// Omitting these fields keeps the canonical JSON, and so every existing
+    /// fingerprint, byte-identical. A profile is applied only when named, and
+    /// a revision is valid only with its profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_profile_revision: Option<String>,
+    /// The character spec version every item run is submitted against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character: Option<CharacterLink>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -78,8 +89,20 @@ pub struct PlannedItem {
     /// Exactly what the item's run request carries: base values plus sweep values.
     pub parameters: BTreeMap<String, Value>,
     pub sweep_values: BTreeMap<String, Value>,
-    /// Preset, explicit values and workflow defaults, as the run will record them.
+    /// Preset, profile, explicit values and workflow defaults, as the run will record them.
     pub effective_parameters: BTreeMap<String, Value>,
+    /// Where each value of `effective_parameters` that has a source comes
+    /// from. A swept or shared explicit value is `user`.
+    pub value_sources: BTreeMap<String, ValueSource>,
+}
+
+/// The checkpoint profile a batch applies, as resolved when it was reviewed.
+#[derive(Clone, Debug)]
+pub struct PlannedProfile {
+    pub id: String,
+    pub revision: String,
+    /// Profile values naming parameters the workflow lacks; not applied.
+    pub ignored: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +112,8 @@ pub struct BatchPlan {
     /// Graph inputs that binding leaves untouched. Every item sets the same
     /// parameters, so they are identical across items.
     pub inherited_inputs: Vec<InheritedInput>,
+    pub checkpoint_profile: Option<PlannedProfile>,
+    pub character: Option<CharacterLink>,
     pub items: Vec<PlannedItem>,
 }
 
@@ -410,6 +435,29 @@ mod tests {
         assert_eq!(canonical, r#"{"cfg":2.0,"seed":18446744073709551615}"#);
         let canonical = serde_json::to_string(&request.expand().unwrap()[2].0).unwrap();
         assert_eq!(canonical, r#"{"cfg":2.0,"seed":-0.0}"#);
+    }
+
+    #[test]
+    fn an_unlinked_request_serialises_without_the_link_fields() {
+        let request = grid(json!({"steps": 20}), json!({"seed": [1, 2]}), 2);
+        let canonical = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            canonical,
+            r#"{"workflow":"w","workflow_revision":"r","parameters":{"steps":20},"sweep":{"grid":{"seed":[1,2]}},"max_items":2}"#
+        );
+        let linked: BatchRequest = serde_json::from_str(
+            r#"{"workflow":"w","workflow_revision":"r","sweep":{"grid":{"seed":[1]}},"max_items":1,
+                "checkpoint_profile":"base","checkpoint_profile_revision":"sha256:x",
+                "character":{"id":"char-1","spec_version":2}}"#,
+        )
+        .unwrap();
+        let canonical = serde_json::to_string(&linked).unwrap();
+        assert!(
+            canonical.ends_with(
+                r#""max_items":1,"checkpoint_profile":"base","checkpoint_profile_revision":"sha256:x","character":{"id":"char-1","spec_version":2}}"#
+            ),
+            "{canonical}"
+        );
     }
 
     #[test]

@@ -343,6 +343,26 @@ async fn an_item_has_the_fingerprint_of_the_same_request_submitted_normally() {
 }
 
 #[tokio::test]
+async fn an_unlinked_batch_keeps_the_fingerprint_it_had_before_links_existed() {
+    let fixture = Fixture::new();
+    let request = fixture.request(json!({"steps": 5}), seeds(json!([7])));
+    let legacy = format!(
+        r#"{{"workflow":"contract-workflow","workflow_revision":"{}","parameters":{{"steps":5}},"sweep":{{"seeds":{{"parameter":"seed","values":[7]}}}},"max_items":10}}"#,
+        fixture.revision()
+    );
+    let fingerprint = hex::encode(Sha256::digest(legacy.as_bytes()));
+    let batch = fixture.run_batch("legacy", request).await;
+    let found = fixture
+        .harness
+        .repository
+        .as_async()
+        .find_batch("legacy".into(), fingerprint)
+        .await
+        .unwrap();
+    assert_eq!(found.unwrap().id, batch.record.id);
+}
+
+#[tokio::test]
 async fn one_invalid_item_submits_nothing_and_lists_each_invalid_index() {
     let fixture = Fixture::new();
     let request = fixture.request(

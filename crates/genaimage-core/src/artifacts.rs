@@ -38,6 +38,9 @@ pub struct RunManifest {
     pub run_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun_of: Option<String>,
+    /// The run this one was proposed from with changes, not an identical re-run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_from: Option<String>,
     /// The character spec version the run was submitted against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character: Option<CharacterLink>,
@@ -173,6 +176,7 @@ pub(crate) async fn materialise_history(
         schema_version: RUN_MANIFEST_VERSION,
         run_id: run.id.clone(),
         rerun_of: run.rerun_of.clone(),
+        derived_from: run.derived_from.clone(),
         character: run.character.clone(),
         prompt_id: run.prompt_id.clone(),
         client_id: run.client_id.clone(),

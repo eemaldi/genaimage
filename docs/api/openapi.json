@@ -989,7 +989,7 @@
         "properties": {
           "effective_parameters": {
             "additionalProperties": {},
-            "description": "The values the run will record: preset, explicit values and workflow defaults.",
+            "description": "The values the run will record: preset, checkpoint profile, explicit\nvalues and workflow defaults.",
             "propertyNames": {
               "type": "string"
             },
@@ -1014,18 +1014,49 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "value_sources": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WorkflowValueSource"
+            },
+            "description": "Where each parameter's value comes from; shared and swept explicit\nvalues are `user`.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
           }
         },
         "required": [
           "index",
           "parameters",
           "sweep_values",
-          "effective_parameters"
+          "effective_parameters",
+          "value_sources"
         ],
         "type": "object"
       },
       "BatchPreviewResponse": {
         "properties": {
+          "character": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CharacterLink"
+              }
+            ]
+          },
+          "checkpoint_profile": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BatchProfilePin"
+              }
+            ]
+          },
           "inherited_inputs": {
             "description": "Graph inputs left untouched by binding, not submitted values. Every item\nsets the same parameters, so they are the same for all items.",
             "items": {
@@ -1066,8 +1097,53 @@
         ],
         "type": "object"
       },
+      "BatchProfilePin": {
+        "description": "The checkpoint profile a batch applies, as resolved when it was reviewed.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ignored": {
+            "description": "Profile values naming parameters the workflow lacks; not applied.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ],
+        "type": "object"
+      },
       "BatchResponse": {
         "properties": {
+          "character": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CharacterLink"
+              }
+            ]
+          },
+          "checkpoint_profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checkpoint_profile_revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "counts": {
             "$ref": "#/components/schemas/BatchCounts"
           },
@@ -3680,6 +3756,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "derived_from": {
+            "description": "The run this one was proposed from with changes (by the assistant's\n`rerun_with_changes`). It is not an identical re-run, so `rerun_of`\nstays empty.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "error": {
             "type": [
               "string",
@@ -4339,6 +4422,31 @@
         "additionalProperties": false,
         "description": "A pinned batch of runs: a base set of explicit values plus one sweep. Each\nitem becomes an ordinary run. Used by both preview and submission.",
         "properties": {
+          "character": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CharacterLink",
+                "description": "The character spec version every item run is submitted against."
+              }
+            ]
+          },
+          "checkpoint_profile": {
+            "description": "A checkpoint profile to layer beneath the preset and explicit values,\nexactly as for a single run. Never implied; a swept checkpoint is\nmatched per item.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checkpoint_profile_revision": {
+            "description": "Revision of the reviewed profile; valid only with `checkpoint_profile`.\nA changed profile is refused with 409 and nothing is written.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "max_items": {
             "description": "The largest item count the caller accepts. The request is rejected, never\ntruncated, if the sweep expands to more items than this or than the\nserver limit.",
             "minimum": 0,
@@ -7414,7 +7522,7 @@
         ]
       },
       "post": {
-        "description": "Validate every item against the pinned revision, then record the batch and its items atomically and return 202 with the batch. Items are submitted afterwards, one at a time, each as an ordinary run keyed `{batch id}:{index}`. A failed item does not stop later ones. An ambiguous item becomes `outcome_unknown` and is reconciled, never resubmitted. Repeating the same key and body returns 200 with the batch and resumes items that have no run; a different body with the same key is a 409. The key space is separate from the runs API.",
+        "description": "Validate every item against the pinned revision, then record the batch and its items atomically and return 202 with the batch. Items are submitted afterwards, one at a time, each as an ordinary run keyed `{batch id}:{index}`. A failed item does not stop later ones. An ambiguous item becomes `outcome_unknown` and is reconciled, never resubmitted. Repeating the same key and body returns 200 with the batch and resumes items that have no run; a different body with the same key is a 409. The key space is separate from the runs API. A `character` link and a `checkpoint_profile` apply to every item run and are recorded in each run's provenance and manifest; they are validated before anything is written.",
         "operationId": "batches_submit",
         "parameters": [
           {
@@ -7522,7 +7630,7 @@
                 }
               }
             },
-            "description": "Workflow revision mismatch, workflow ID declared by several manifests or idempotency key conflict"
+            "description": "Workflow or checkpoint profile revision mismatch, workflow ID declared by several manifests or idempotency key conflict"
           },
           "413": {
             "content": {
@@ -7602,7 +7710,7 @@
     },
     "/api/v1/batches/preview": {
       "post": {
-        "description": "Expand a batch and validate every item against the pinned workflow revision without submitting anything or contacting ComfyUI. A grid is the cartesian product with parameter names sorted and the last name varying fastest. The server limit on items is `max_items_cap`. An invalid item rejects the whole batch (422 `urn:genaimage:problem:batch-items-invalid`, listing at most 20 items by index). Graph inputs that binding leaves untouched are listed once as `inherited_inputs`, because every item shares them. A preview whose values would exceed 16 MiB is rejected as `batch-too-large`.",
+        "description": "Expand a batch and validate every item against the pinned workflow revision without submitting anything or contacting ComfyUI. A grid is the cartesian product with parameter names sorted and the last name varying fastest. The server limit on items is `max_items_cap`. An invalid item rejects the whole batch (422 `urn:genaimage:problem:batch-items-invalid`, listing at most 20 items by index). Graph inputs that binding leaves untouched are listed once as `inherited_inputs`, because every item shares them. A preview whose values would exceed 16 MiB is rejected as `batch-too-large`. A named `checkpoint_profile` is layered beneath the preset and explicit values per item, as for a single run; the response names its revision and the `value_sources` of every item. A `character` link is verified (404 if unknown); a profile that changed since `checkpoint_profile_revision` is a 409.",
         "operationId": "batches_preview",
         "requestBody": {
           "content": {
@@ -7673,7 +7781,7 @@
                 }
               }
             },
-            "description": "Workflow revision mismatch or workflow ID declared by several manifests"
+            "description": "Workflow or checkpoint profile revision mismatch, or workflow ID declared by several manifests"
           },
           "413": {
             "content": {

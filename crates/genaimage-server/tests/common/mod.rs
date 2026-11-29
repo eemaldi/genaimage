@@ -28,7 +28,7 @@ pub struct ApiHarness {
     _backend: FakeComfyServer,
     pub core: Arc<Harness>,
     server: Option<JoinHandle<()>>,
-    state: AppState,
+    pub state: AppState,
     client: reqwest::Client,
     pub origin: String,
     workspace: TempDir,
