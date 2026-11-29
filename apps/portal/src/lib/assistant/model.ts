@@ -21,6 +21,7 @@ export type MessageItem =
       seq: number;
       role: 'user' | 'assistant';
       text: string;
+      attachmentCount?: number;
       model?: string;
       status: components['schemas']['AssistantMessageStatus'] | 'streaming';
       error?: string;
@@ -84,6 +85,7 @@ export function messageItems(
         seq: message.seq,
         role: 'user',
         text,
+        attachmentCount: message.attachments?.length || undefined,
         status: message.status,
         error: message.error ?? undefined,
         createdAt: message.created_at,

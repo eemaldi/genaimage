@@ -36,6 +36,7 @@
   let assistantOpen = $state(loadAssistantOpen());
   let assistantSide = $state<'left' | 'right'>(loadAssistantSide());
   let assistantLoading = $state(false);
+  let chatRoute = $derived(route.path === '/' || route.path === '/assistant');
   let section = $derived(
     route.pattern === '/runs/:id' ? '/jobs' : route.pattern?.split('/:')[0],
   );
@@ -243,7 +244,7 @@
       >
       <Button
         id="assistant-toggle"
-        aria-expanded={assistantOpen && route.path !== '/assistant'}
+        aria-expanded={assistantOpen && !chatRoute}
         aria-controls="assistant-panel"
         onclick={toggleAssistant}>Assistant chat</Button
       >
@@ -297,7 +298,7 @@
     <route.component params={route.params} query={route.query} />
   </div>
 </main>
-{#if assistantOpen && route.path !== '/assistant'}
+{#if assistantOpen && !chatRoute}
   <div id="assistant-panel">
     {#if AssistantPanel}
       <AssistantPanel

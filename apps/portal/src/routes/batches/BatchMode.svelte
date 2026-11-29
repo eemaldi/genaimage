@@ -36,6 +36,8 @@
     savePendingBatch,
     type PendingBatch,
   } from './pending';
+  import { advancedSummary, showAdvanced } from '../../lib/ui/advanced';
+  import AdvancedToggle from '../../lib/ui/AdvancedToggle.svelte';
   import BatchPreview, { type Review } from './BatchPreview.svelte';
   import {
     expectedCount,
@@ -58,6 +60,11 @@
     reloadWorkflow: (problem: Problem) => void;
   } = $props();
   const uid = $props.id();
+  let advancedOpen = $state($showAdvanced);
+  $effect(() => {
+    if ($showAdvanced) advancedOpen = true;
+  });
+  let advancedGroups = $derived(parameterGroups(workflow, true));
   const restored = untrack(() => restoreFormState(workflow, query));
   const recovered = untrack(() => {
     try {
@@ -292,6 +299,13 @@
       errors.push(
         'The server did not provide a workflow revision. Reload the workflow.',
       );
+    const hidden = advancedGroups.flatMap(([, members]) =>
+      members.map(([name]) => name),
+    );
+    if (
+      hidden.some((name) => errors.some((text) => text.startsWith(`${name}: `)))
+    )
+      advancedOpen = true;
     if (errors.length || limit.value === undefined || !revision) {
       await showFormErrors(errors);
       return;
@@ -668,10 +682,23 @@
         {/each}
       {/snippet}
       <h3>Shared values</h3>
-      {@render groups([
-        ...parameterGroups(workflow, false),
-        ...parameterGroups(workflow, true),
-      ])}
+      {@render groups(parameterGroups(workflow, false))}
+      {#if advancedGroups.length}
+        <AdvancedToggle />
+        <details bind:open={advancedOpen}>
+          <summary
+            >{advancedSummary(
+              'Advanced parameters',
+              advancedGroups.reduce(
+                (total, [, items]) => total + items.length,
+                0,
+              ),
+              $showAdvanced,
+            )}</summary
+          >
+          {@render groups(advancedGroups)}
+        </details>
+      {/if}
       <Button type="submit" variant="primary" disabled={working}
         >Preview batch</Button
       >

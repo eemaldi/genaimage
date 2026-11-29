@@ -70,7 +70,17 @@ genaimage serve module -> genaimage-webhook -> genaimage-core (webhook event sin
 The CLI and the browser portal use the same loopback API. The portal in
 `apps/portal` uses Svelte 5, TypeScript, Vite and hash routing, with a typed
 API client and one shared event stream. The assistant chat panel is lazily
-loaded, available on every page and full-width at `#/assistant`. The
+loaded, available on every page and full-width as the home route `#/` (also
+`#/assistant`); the dashboard is at `#/dashboard`. The chat shows thumbnails
+(at most 12, lazy, linked to run detail) only for outputs the backend listed
+(`list_outputs`, `run_status` on a completed run, `get_output`, and the
+completed outputs of a `submit_run` result), and an attach-image action that
+uploads through `POST /uploads` and sends the upload ids in `attachments`; the
+user chooses every attachment. The selected conversation is remembered in
+`localStorage`. Manifest parameters marked `advanced` are hidden behind a
+counted disclosure on the generate, batch and guided character forms until the
+persisted "Show advanced settings" toggle is on; hidden values are kept and every
+review shows all submitted values. The
 default binary embeds
 `apps/portal/dist` at compile time, including Brotli and gzip sidecars created
 with Node's built-in zlib at portal build time. No Node process is needed at

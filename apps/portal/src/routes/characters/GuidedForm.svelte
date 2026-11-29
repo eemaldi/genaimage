@@ -46,6 +46,8 @@
   import InheritedList from './InheritedList.svelte';
   import { clearPending, loadPending, savePending } from './storage';
   import { toProblem, isDefinitive } from './problem';
+  import { advancedSummary, showAdvanced } from '../../lib/ui/advanced';
+  import AdvancedToggle from '../../lib/ui/AdvancedToggle.svelte';
   import { viewLabel, type View } from './spec';
 
   type SpecVersion = components['schemas']['SpecVersionResponse'];
@@ -104,6 +106,10 @@
   let images = $state<Record<string, string>>({});
   const advanced = new SvelteMap<string, FieldState>();
   let errors = $state.raw<Record<string, string>>({});
+  let advancedOpen = $state($showAdvanced);
+  $effect(() => {
+    if ($showAdvanced) advancedOpen = true;
+  });
   let review = $state.raw<Review>();
   let validating = $state(false);
   let reviewProblem = $state<Problem>();
@@ -312,6 +318,7 @@
     const wf = workflow;
     const { parameters, found, origins } = collect();
     errors = found;
+    if (advancedNames.some((name) => name in found)) advancedOpen = true;
     if (Object.keys(found).length) {
       status = 'Fix the highlighted fields, then review again.';
       return;
@@ -498,7 +505,7 @@
     </section>
   {/if}
 
-  <form onsubmit={requestReview}>
+  <form novalidate onsubmit={requestReview}>
     <Select
       label="Workflow"
       bind:value={workflowId}
@@ -642,8 +649,15 @@
         {#if promptProblem}<ProblemDetails problem={promptProblem} />{/if}
       </div>
 
-      <details>
-        <summary>Advanced settings</summary>
+      <AdvancedToggle />
+      <details bind:open={advancedOpen}>
+        <summary
+          >{advancedSummary(
+            'Advanced settings',
+            advancedNames.length,
+            $showAdvanced,
+          )}</summary
+        >
         <p>
           These stay at the workflow’s defaults unless you change them. The seed
           is random for each review unless you lock one.

@@ -1,7 +1,20 @@
 <script lang="ts">
   import { formatExactJson } from '../api/client';
   import Button from '../ui/Button.svelte';
+  import { onDestroy } from 'svelte';
+  import { events } from '../api/events';
   import { asRecord, generateAction } from './card-utils';
+  import { confirmedOutputs } from './output-refs';
+  import {
+    autoFetchLimit,
+    cardOrder,
+    fetchRunOutputs,
+    registerCard,
+    runOutputs,
+    submittedRunIds,
+  } from './run-outputs';
+  import OutputThumbnails from './OutputThumbnails.svelte';
+  import type { OutputRef } from './output-refs';
 
   let {
     tool,
@@ -32,6 +45,26 @@
   const generated = $derived(
     tool === 'propose_run' && confirmed ? generateAction(result) : undefined,
   );
+  const listed = $derived(confirmedOutputs(tool, ok, result));
+  const runIds = $derived(submittedRunIds(tool, ok, result));
+  const slot = registerCard();
+  let active = $derived($cardOrder.slice(-autoFetchLimit).includes(slot.token));
+  const fetched = $derived(
+    runIds.flatMap((id) => ($runOutputs[id] ?? []) as OutputRef[]),
+  );
+  const outputs = $derived(listed.length ? listed : fetched);
+
+  onDestroy(slot.release);
+
+  $effect(() => {
+    if (!active || !runIds.length) return;
+    for (const id of runIds) void fetchRunOutputs(id);
+    const stop = events.on('run_completed', (event) => {
+      if (runIds.includes(event.run.id))
+        void fetchRunOutputs(event.run.id, true);
+    });
+    return stop;
+  });
   const resultJson = $derived(
     result === undefined ? '' : formatExactJson(result),
   );
@@ -73,6 +106,11 @@
         </ul>
       {/if}
     {/if}
+    {#if !active && runIds.length && tool !== 'submit_run'}
+      {#each runIds.slice(0, 5) as id (id)}<a
+          href={`#/runs/${encodeURIComponent(id)}`}>View run {id}</a
+        >{/each}
+    {/if}
     {#if runId}<a
         class="ui-button primary"
         href={`#/runs/${encodeURIComponent(runId)}`}>Open run {runId}</a
@@ -90,6 +128,7 @@
     {/if}
   </div>
 </details>
+<OutputThumbnails {outputs} />
 
 <style>
   .tool-card {

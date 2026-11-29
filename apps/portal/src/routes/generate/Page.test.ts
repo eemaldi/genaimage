@@ -32,6 +32,7 @@ import {
   type Workflow,
 } from './model';
 import { savePending } from './pending';
+import { setShowAdvanced } from '../../lib/ui/advanced';
 import { mockNativeDialog } from '../../test/dialog';
 
 mockNativeDialog();
@@ -388,9 +389,9 @@ test('renders the manifest widgets and groups without inventing missing defaults
   expect(control('Seed').value).toBe(String(seed));
   expect(control('Reference').type).toBe('file');
   expect(control('Tiling').indeterminate).toBe(true);
-  const advanced = screen.getByText('Advanced parameters').closest('details');
+  const advanced = screen.getByText(/^Advanced parameters/).closest('details');
   expect(advanced?.open).toBe(false);
-  await user.click(screen.getByText('Advanced parameters'));
+  await user.click(screen.getByText(/^Advanced parameters/));
   expect(advanced?.open).toBe(true);
   expect(within(advanced!).getByRole('group', { name: 'Tuning' })).toBeTruthy();
   expect(control('Count').value).toBe('');
@@ -469,9 +470,9 @@ test('attaches numeric and enum errors, accepts off-step values, and keeps clear
   expect(errorFor('Count')).toContain('whole number');
   expect(errorFor('Style')).toContain('Choose an allowed value');
   expect(errorFor('Strength')).toContain('reset to the manifest default');
-  expect(screen.getByText('Advanced parameters').closest('details')?.open).toBe(
-    true,
-  );
+  expect(
+    screen.getByText(/^Advanced parameters/).closest('details')?.open,
+  ).toBe(true);
   await fireEvent.input(control('Count'), { target: { value: '6' } });
   expect(errorFor('Count')).toContain('at most 5');
   await fireEvent.input(control('Count'), { target: { value: '0' } });
@@ -1472,4 +1473,24 @@ test('an inserted template render is what the review shows for submission', asyn
     { ref: 'user:portrait-studio', sha256: sha, variables: { subject: 'cat' } },
     expect.anything(),
   );
+});
+
+test('hides advanced parameters behind a counted disclosure until the toggle is on, and persists it', async () => {
+  const user = await load();
+  const summary = screen.getByText(/^Advanced parameters/);
+  expect(summary.textContent).toMatch(/\(\d+ hidden\)/);
+  expect(summary.closest('details')?.open).toBe(false);
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Show advanced settings' }),
+  );
+  expect(localStorage.getItem('genaimage.show-advanced')).toBe('true');
+  await waitFor(() =>
+    expect(
+      screen.getByText(/^Advanced parameters/).closest('details')?.open,
+    ).toBe(true),
+  );
+  expect(screen.getByText(/^Advanced parameters/).textContent).not.toContain(
+    'hidden',
+  );
+  setShowAdvanced(false);
 });
