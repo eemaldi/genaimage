@@ -2,6 +2,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   cleanup,
   fireEvent,
 } from '@testing-library/svelte';
@@ -80,7 +81,7 @@ it('exposes a collapsible menu control that closes on Escape and navigation', as
   expect(document.activeElement).toBe(toggle);
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   await user.keyboard('{Enter}');
-  await user.click(screen.getByRole('link', { name: 'Settings' }));
+  await user.click(within(nav).getByRole('link', { name: 'Settings' }));
   await screen.findByRole('heading', { name: 'Settings' });
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
 });
