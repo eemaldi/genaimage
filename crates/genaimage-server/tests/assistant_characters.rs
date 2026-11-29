@@ -2063,7 +2063,15 @@ async fn every_tool_that_can_carry_an_upload_declares_it() {
         checked.push(tool.name().to_owned());
     }
     checked.sort();
-    assert_eq!(checked, ["attach_reference", "propose_run", "submit_run"]);
+    assert_eq!(
+        checked,
+        [
+            "attach_reference",
+            "propose_run",
+            "submit_run",
+            "submit_variations"
+        ]
+    );
 }
 
 #[tokio::test]
