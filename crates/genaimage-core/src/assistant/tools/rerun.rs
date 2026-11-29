@@ -137,6 +137,10 @@ async fn resolve(harness: &Arc<Harness>, arguments: &RerunArguments) -> Result<P
         )));
     }
     let workflow = source_workflow(harness, &recorded)?;
+    // An image carried over must still be the file the source ran with.
+    harness
+        .verify_carried_inputs(&recorded, &arguments.changes.keys().cloned().collect())
+        .await?;
     if let Some(name) = arguments
         .changes
         .keys()
@@ -249,7 +253,6 @@ async fn resolve(harness: &Arc<Harness>, arguments: &RerunArguments) -> Result<P
         "source_run".into(),
         json!({
             "run_id": recorded.run.id,
-            "status": recorded.run.status.as_str(),
             "workflow_id": recorded.run.workflow_id,
             "workflow_revision": recorded.workflow_revision,
             "created_at": recorded.run.created_at,
@@ -276,6 +279,34 @@ async fn resolve(harness: &Arc<Harness>, arguments: &RerunArguments) -> Result<P
 }
 
 struct RerunWithChangesTool(Arc<Harness>);
+
+impl RerunWithChangesTool {
+    /// Whether a run recorded under the confirmation is the copy these
+    /// arguments describe, from recorded data alone: the source's resolved
+    /// values with the changes applied, and the character link.
+    async fn check_recorded_copy(
+        &self,
+        arguments: &RerunArguments,
+        copy: &crate::RunRecord,
+    ) -> Result<()> {
+        let source = self.0.recorded_run(&arguments.run_id).await?;
+        let mut expected = source.parameters.clone();
+        expected.extend(
+            arguments
+                .changes
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+        let character = arguments
+            .character
+            .clone()
+            .or_else(|| source.run.character.clone());
+        if serde_json::to_value(&expected)? != copy.parameters || character != copy.character {
+            return Err(HarnessError::IdempotencyConflict);
+        }
+        Ok(())
+    }
+}
 
 #[async_trait]
 impl AssistantTool for RerunWithChangesTool {
@@ -344,24 +375,49 @@ impl AssistantTool for RerunWithChangesTool {
             )
         })?;
         let arguments: RerunArguments = serde_json::from_value(arguments)?;
-        // A run already recorded under this confirmation is returned as
-        // recorded, even if the workflow or profile changed since.
         let source = arguments.run_id.clone();
+        let proposal = match resolve(&self.0, &arguments).await {
+            Ok(proposal) => proposal,
+            Err(error) => {
+                // The request cannot be rebuilt, because the workflow, the
+                // profile or an image moved on. A run already recorded under
+                // this confirmation for this source still answers; it was
+                // recorded for a request that this call can no longer
+                // compare, so only its source is checked.
+                return match self
+                    .0
+                    .find_derived_submission(confirmation_id.clone(), &source)
+                    .await?
+                {
+                    Some(submission) => {
+                        self.check_recorded_copy(&arguments, &submission.run)
+                            .await?;
+                        let recorded = self.0.recorded_run(&submission.run.id).await.ok();
+                        let profile = recorded.as_ref().and_then(|recorded| {
+                            recorded
+                                .checkpoint_profile
+                                .as_deref()
+                                .map(|id| (id, recorded.checkpoint_profile_revision.as_deref()))
+                        });
+                        submission_result(profile, submission)
+                    }
+                    None => Err(error),
+                };
+            }
+        };
+        // Whatever is recorded under this confirmation must be this exact
+        // request; another request under the key is an idempotency conflict.
         if let Some(submission) = self
             .0
-            .find_derived_submission(confirmation_id.clone(), &source)
+            .find_keyed_derived_submission(
+                confirmation_id.clone(),
+                proposal.arguments.request(),
+                &proposal.source,
+            )
             .await?
         {
-            let recorded = self.0.recorded_run(&submission.run.id).await.ok();
-            let profile = recorded.as_ref().and_then(|recorded| {
-                recorded
-                    .checkpoint_profile
-                    .as_deref()
-                    .map(|id| (id, recorded.checkpoint_profile_revision.as_deref()))
-            });
-            return submission_result(profile, submission);
+            return submission_result(proposal.arguments.profile_pin(), submission);
         }
-        let proposal = resolve(&self.0, &arguments).await?;
         match self
             .0
             .submit_keyed_derived(

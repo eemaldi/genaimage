@@ -311,24 +311,31 @@ nothing is truncated). It builds a `BatchRequest` and runs the same validation
 as `POST /batches/preview` against the pinned revision (profile layering per
 item, character link, uploads). The preview lists `items` (`index` and the
 `differs` values), the `shared_values` with their sources, the profile pin, the
-character, the inherited inputs and the `sweep`. Seeds for a `count` are
+character, the inherited inputs and the `sweep`. A swept parameter that
+`parameters` also sets is refused, naming it. Seeds for a `count` are
 derived in the preview from the confirmation ID alone: candidate `j` is the
 first eight bytes, big-endian, of `SHA-256("genaimage.variations.seed.v1" 0x00
 confirmation_id 0x00 j)` with `j` in decimal, reduced by remainder into the
-seed parameter's `minimum..=maximum` when it has bounds (a bound that is not a
-non-negative integer fitting `u64` is refused), and the seeds are the first
+seed parameter's `minimum..=maximum`, with a missing minimum as 0 and a missing
+maximum as `u64::MAX` (only the full range keeps the raw candidate; a bound
+that is not a non-negative integer fitting `u64` is refused), and the seeds are the first
 `count` distinct candidates. The runtime allocates the confirmation ID before
 the first preview and gives it to `AssistantTool::preview_for`, which every
 preview of that confirmation (the card, each edit and each decision) uses, so
 the seeds the user saw are the seeds that run, asking for fewer gives a prefix,
 and a new confirmation gives new seeds. Invoking creates the batch with the
 confirmation ID as its idempotency key and drives it to the end of its
-submission. A repeat returns the recorded batch (`replayed: true`) without
+submission on a task the server tracks and drains at shutdown (`TaskHost`,
+installed on the harness by the server), with the server's shutdown and
+deadline tokens, as the batch API's driver does. A host that is already
+shutting down leaves the items unsent, and the batch settles `interrupted`.
+Without a host (core tests) it runs on a plain task. A repeat returns the recorded batch (`replayed: true`) without
 sending anything again, even after the workflow changed, but only for the
 request it was recorded for. The result is `{batch_id, state, in_progress,
 item_count, items: [{index, run_id, status, submission, differs, error}],
-character, replayed, note}`; `submitted` means ComfyUI accepted every item, so
-each run is queued, never finished. A batch with an item that failed, is
+character, replayed, note}`; `submitted` means ComfyUI accepted every item. No
+run is reported as finished, and the note tells the model to check each run's
+status before saying whether it is queued, running or done. A batch with an item that failed, is
 unknown or was not sent is an error naming each run written, never a success.
 An interrupted invocation settles as `outcome_unknown` naming the batch written
 under the confirmation, and is never invoked again.
@@ -354,8 +361,17 @@ source}` (spelling exact: `2.0` to `2` is a change), `character_change`,
 `character_source` and `carried_image_inputs`. Image inputs in `changes` must
 be attached by the user in this conversation like any other; the source run's
 own image inputs are carried unchanged, because the user chose them for that
-run, and the preview lists them. Invoking submits an ordinary keyed run (the
-confirmation ID is the key; the fingerprint covers the source and the request)
+run, and the preview lists them. Each carried input is verified first against
+the source's recorded input (an upload's stored bytes, digest and size; the
+digest and size of the file now at a recorded path), and a missing or changed
+file refuses the copy with a note to attach the image again, writing nothing.
+The preview holds nothing that changes while the card waits (the source run's
+status is deliberately absent), so a source finishing does not stale the card. Invoking submits an ordinary keyed run (the
+confirmation ID is the key; the fingerprint covers the source and the request, so
+another change or source under the key is an idempotency conflict). When the
+request can no longer be rebuilt (the workflow, profile or an image moved on),
+a run already recorded under the confirmation still answers, checked against the
+source's recorded values with the changes applied and the character link.
 that records the source in `runs.derived_from` (MIGRATION_18), the run
 manifest and `RunResponse.derived_from`. `rerun_of` is left empty, because it
 means a verified identical re-run and the portal treats it that way.

@@ -782,7 +782,7 @@ it.each([
 it('shows the diff against the source run, and the carried image inputs', () => {
   const text = submitPreviewText.replace(
     '"issues":[]',
-    `"source_run":{"run_id":"run-source","status":"completed"},
+    `"source_run":{"run_id":"run-source"},
      "diff":[{"parameter":"strength","before":2.0,"after":3.5,"source":"user"},
              {"parameter":"seed","before":9007199254740993,"after":18446744073709551615,"source":"user"}],
      "character_source":"source_run","character_change":null,

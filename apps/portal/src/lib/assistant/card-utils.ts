@@ -714,7 +714,6 @@ export function asVariationsResult(value: unknown): VariationsResult {
 
 export type RerunPreview = {
   sourceRunId: string;
-  sourceStatus?: string;
   diff: {
     parameter: string;
     before: string;
@@ -738,7 +737,6 @@ export function asRerunPreview(value: unknown): RerunPreview | undefined {
   const change = asRecord(record.character_change);
   return {
     sourceRunId,
-    sourceStatus: text(source?.status),
     diff: record.diff.flatMap((row) => {
       const item = asRecord(row);
       const parameter = text(item?.parameter);

@@ -717,8 +717,7 @@
           Changes against run
           <a href={`#/runs/${encodeURIComponent(rerun.sourceRunId)}`}
             >{rerun.sourceRunId}</a
-          >{#if rerun.sourceStatus}
-            ({rerun.sourceStatus}){/if}
+          >
         </p>
         <dl class="parameters">
           {#each rerun.diff as row (row.parameter)}

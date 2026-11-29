@@ -26,6 +26,7 @@ use crate::{
         BatchPlan, BatchRequest, BatchSummary, BatchSweep, BatchView, ItemSubmission, SeedSweep,
         BATCH_ITEM_CAP,
     },
+    orchestrator::BatchDriver,
     AssistantTool, CharacterLink, Harness, HarnessError, LoadedWorkflow, ParameterKind, Result,
     ToolContext,
 };
@@ -209,8 +210,10 @@ fn seed_parameter<'a>(workflow: &'a LoadedWorkflow, named: Option<&str>) -> Resu
 ///
 /// Candidate `j` is the first eight bytes, as a big-endian `u64`, of
 /// `SHA-256("genaimage.variations.seed.v1" 0x00 confirmation_id 0x00 j)` with
-/// `j` in decimal. When the workflow bounds the seed, a candidate is reduced
-/// into `minimum..=maximum` by remainder. The seeds are the first `count`
+/// `j` in decimal. A candidate is reduced into the seed parameter's
+/// `minimum..=maximum` by remainder, with a missing minimum taken as 0 and a
+/// missing maximum as `u64::MAX`; only the full `0..=u64::MAX` range keeps the
+/// raw candidate. The seeds are the first `count`
 /// distinct candidates, in order of `j`, so asking for fewer gives a prefix and
 /// a different confirmation gives different seeds.
 fn derive_seeds(
@@ -219,7 +222,8 @@ fn derive_seeds(
     bounds: (u64, Option<u64>),
 ) -> Result<Vec<Value>> {
     let (low, high) = bounds;
-    let span = high.and_then(|high| (high - low).checked_add(1));
+    // `None` is the whole `u64` range, whose span does not fit a `u64`.
+    let span = (high.unwrap_or(u64::MAX) - low).checked_add(1);
     if span.is_some_and(|span| span < count as u64) {
         return Err(refuse(format!(
             "the seed parameter allows only {} values, fewer than the {count} variations asked for; ask for fewer or give explicit seeds",
@@ -311,6 +315,11 @@ fn batch_request(
             (sweep, parameter.to_owned(), values.len(), false)
         }
     };
+    if arguments.parameters.contains_key(&parameter) {
+        return Err(refuse(format!(
+            "'{parameter}' is the parameter the variations sweep, and it is also set in parameters, where its value would be overwritten for every item. Remove it from parameters (its value comes from the sweep), or sweep another parameter. Nothing was done."
+        )));
+    }
     Ok(Derivation {
         kind: kind_name,
         request: BatchRequest {
@@ -504,7 +513,7 @@ fn batch_result(view: &BatchView, replayed: bool) -> Result<Value> {
                 "note": if in_progress {
                     "Some items are still being submitted and are not confirmed as queued. Check run_status for each run_id; do not submit again and do not call them queued or started."
                 } else {
-                    "Every item was accepted by ComfyUI and is queued or running; none is finished. Check run_status for each run_id before calling any of them done."
+                    "Every item was accepted by ComfyUI. Check each run's status with run_status before saying whether any is queued, running or done."
                 }
             })))
         }
@@ -637,7 +646,8 @@ impl AssistantTool for SubmitVariationsTool {
                         }
                         batch_result(&view, true)
                     }
-                    _ => Err(error),
+                    Some(_) => Err(self.name_written_batch(&confirmation_id, error).await),
+                    None => Err(error),
                 };
             }
         };
@@ -651,23 +661,8 @@ impl AssistantTool for SubmitVariationsTool {
         };
         let (replayed, id) = (creation.replayed, creation.batch.record.id.clone());
         if let Some(driver) = creation.driver {
-            // A task of its own, so that dropping this call cannot abandon the
-            // batch half sent. Runs reaching the queue are monitored by the
-            // server's event bridge.
-            let driver = tokio::spawn(driver.run(
-                CancellationToken::new(),
-                CancellationToken::new(),
-                Arc::new(|_| {}),
-            ));
-            if driver.await.is_err() {
-                return Err(self
-                    .name_written_batch(
-                        &confirmation_id,
-                        HarnessError::RunConflict(
-                            "the submission driver stopped unexpectedly".into(),
-                        ),
-                    )
-                    .await);
+            if let Err(error) = self.drive(driver).await {
+                return Err(self.name_written_batch(&confirmation_id, error).await);
             }
         }
         match self.0.get_batch(&id).await {
@@ -720,6 +715,46 @@ fn is_state_change(error: &HarnessError) -> bool {
 }
 
 impl SubmitVariationsTool {
+    /// Submits the batch's items on a task of its own, so that dropping this
+    /// call cannot abandon a batch half sent. Under the server the task is
+    /// tracked and drained at shutdown and honours its shutdown and deadline
+    /// tokens, as the batch API's driver does; a host that is already shutting
+    /// down leaves the items unsent and marked so. Runs reaching the queue are
+    /// monitored by the server's event bridge.
+    async fn drive(&self, driver: BatchDriver) -> Result<()> {
+        let stopped =
+            || HarnessError::RunConflict("the submission driver stopped unexpectedly".into());
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let Some(host) = self.0.task_host() else {
+            let task = tokio::spawn(driver.run(
+                CancellationToken::new(),
+                CancellationToken::new(),
+                Arc::new(|_| {}),
+            ));
+            return task.await.map_err(|_| stopped());
+        };
+        let slot = Arc::new(std::sync::Mutex::new(Some(driver)));
+        let (stop, deadline) = (host.shutdown(), host.deadline());
+        let task_slot = Arc::clone(&slot);
+        let admitted = host.spawn(Box::pin(async move {
+            let driver = task_slot.lock().expect("driver slot").take();
+            if let Some(driver) = driver {
+                driver.run(stop, deadline, Arc::new(|_| {})).await;
+            }
+            let _ = done.send(());
+        }));
+        if admitted {
+            return finished.await.map_err(|_| stopped());
+        }
+        let driver = slot.lock().expect("driver slot").take();
+        if let Some(driver) = driver {
+            driver
+                .abandon("The server was shutting down before this item was submitted.")
+                .await?;
+        }
+        Ok(())
+    }
+
     /// A failure after the batch was reserved must say which batch was written,
     /// so that nothing is submitted a second time.
     async fn name_written_batch(&self, confirmation_id: &str, error: HarnessError) -> HarnessError {
@@ -753,6 +788,28 @@ mod tests {
         assert_eq!(
             four[0],
             Value::from(u64::from_be_bytes(digest[..8].try_into().unwrap()))
+        );
+    }
+
+    #[test]
+    fn a_minimum_without_a_maximum_is_honoured_and_the_full_range_is_not_reduced() {
+        for (bounds, low) in [((10, None), 10), ((u64::MAX - 40, None), u64::MAX - 40)] {
+            let seeds = derive_seeds("c", 16, bounds).unwrap();
+            let values: Vec<u64> = seeds.iter().map(|seed| seed.as_u64().unwrap()).collect();
+            assert!(values.iter().all(|seed| *seed >= low), "{values:?}");
+            let mut distinct = values.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            assert_eq!(distinct.len(), 16);
+        }
+        // Too small a range for the count is refused, not wrapped.
+        assert!(derive_seeds("c", 16, (u64::MAX - 5, None)).is_err());
+        let full = derive_seeds("c", 3, (0, None)).unwrap();
+        let digest = Sha256::digest(format!("{SEED_DOMAIN}\0{}\0{}", "c", 0));
+        assert_eq!(
+            full[0],
+            Value::from(u64::from_be_bytes(digest[..8].try_into().unwrap())),
+            "the full range keeps the raw candidate"
         );
     }
 
