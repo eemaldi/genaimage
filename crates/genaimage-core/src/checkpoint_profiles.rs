@@ -359,7 +359,7 @@ impl Harness {
             .or_else(|| workflow.manifest.parameters[checkpoint_parameter].default.as_ref())
             .ok_or_else(|| {
                 fail(format!(
-                    "checkpoint profile '{profile_id}' needs an explicit value for '{checkpoint_parameter}'; none was given"
+                    "checkpoint profile '{profile_id}' needs an explicit value for '{checkpoint_parameter}'; none was given; set parameters.{checkpoint_parameter} to the exact checkpoint file name inside the parameters object, not as a top-level field"
                 ))
             })?;
         let checkpoint = given.as_str().ok_or_else(|| {

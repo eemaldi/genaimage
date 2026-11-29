@@ -101,13 +101,12 @@ async fn explicit_values(
         },
     )
     .await?;
-    let mut baseline = layered.overrides;
+    let mut baseline = workflow
+        .bind(recorded.preset.as_deref(), &layered.overrides)?
+        .parameters;
     for name in probe.keys() {
         baseline.remove(name);
     }
-    let baseline = workflow
-        .bind(recorded.preset.as_deref(), &baseline)?
-        .parameters;
     Ok(recorded
         .parameters
         .iter()
