@@ -58,6 +58,12 @@ impl RunArguments {
         }
     }
 
+    pub(super) fn profile_pin(&self) -> Option<(&str, Option<&str>)> {
+        self.checkpoint_profile
+            .as_deref()
+            .map(|id| (id, self.checkpoint_profile_revision.as_deref()))
+    }
+
     /// A chat always has a review step, so a profile is named together with
     /// the revision the user saw, even though the HTTP API allows omitting it.
     pub(super) fn check_profile_pairing(&self) -> Result<()> {
@@ -329,7 +335,7 @@ impl AssistantTool for SubmitRunTool {
             .find_keyed_submission(confirmation_id.clone(), arguments.request())
             .await?
         {
-            return submission_result(&arguments, submission);
+            return submission_result(arguments.profile_pin(), submission);
         }
         resolve_run(&self.0, &arguments).await?;
         match self
@@ -337,7 +343,7 @@ impl AssistantTool for SubmitRunTool {
             .submit_keyed(confirmation_id.clone(), arguments.request())
             .await
         {
-            Ok(submission) => submission_result(&arguments, submission),
+            Ok(submission) => submission_result(arguments.profile_pin(), submission),
             Err(error) => Err(name_written_run(&self.0, &confirmation_id, error).await),
         }
     }
@@ -367,7 +373,7 @@ pub(super) async fn name_written_run(
 /// A run that was recorded but did not reach the queue is an error that says
 /// what was written, never a successful submission.
 pub(super) fn submission_result(
-    arguments: &RunArguments,
+    profile: Option<(&str, Option<&str>)>,
     submission: KeyedSubmission,
 ) -> Result<Value> {
     let KeyedSubmission { run, replayed } = submission;
@@ -397,9 +403,9 @@ pub(super) fn submission_result(
         "in_progress": in_progress,
         "workflow_id": run.workflow_id,
         "workflow_revision": run.workflow_revision(),
-        "checkpoint_profile": arguments.checkpoint_profile.as_ref().map(|id| json!({
+        "checkpoint_profile": profile.map(|(id, revision)| json!({
             "id": id,
-            "revision": arguments.checkpoint_profile_revision
+            "revision": revision
         })),
         "character": run.character,
         "replayed": replayed

@@ -1821,3 +1821,440 @@ async fn a_profile_that_changed_after_review_refuses_the_variations_at_decision_
         .0
         .is_empty());
 }
+
+async fn submit_source(api: &ApiHarness, character: Option<&str>) -> RunRecord {
+    let mut arguments = run_arguments(api);
+    if let Some(character) = character {
+        arguments["character"] = json!({"id": character, "spec_version": 1});
+    }
+    let result = invoke(api, "submit_run", &arguments, Some("source"))
+        .await
+        .unwrap();
+    api.core
+        .get_run(result["run_id"].as_str().unwrap())
+        .unwrap()
+}
+
+fn rerun_changes(source: &RunRecord, changes: Value) -> Value {
+    json!({"run_id": source.id, "changes": changes})
+}
+
+#[tokio::test]
+async fn rerun_with_changes_shows_the_exact_diff_then_runs_the_changed_copy_pinned_to_the_source() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let character = create_character(&api).await;
+    let source = submit_source(&api, Some(&character)).await;
+    let arguments = rerun_changes(
+        &source,
+        json!({"cfg": 3.5, "seed": 18446744073709551615_u64}),
+    );
+    let paused = pause_tool(&llm, &client, "rerun_with_changes", arguments.clone()).await;
+    assert_eq!(
+        api.fake.prompt_calls.load(Ordering::SeqCst),
+        1,
+        "only the source"
+    );
+
+    let preview = &paused.preview;
+    assert_eq!(preview["source_run"]["run_id"], source.id);
+    assert_eq!(
+        preview["workflow_revision"],
+        source.workflow_revision().unwrap()
+    );
+    let diff = preview["diff"].as_array().unwrap();
+    assert_eq!(diff.len(), 2, "{diff:?}");
+    assert_eq!(diff[0]["parameter"], "cfg");
+    assert_eq!(diff[0]["before"].to_string(), "2.0");
+    assert_eq!(diff[0]["after"].to_string(), "3.5");
+    assert_eq!(diff[0]["source"], "user");
+    assert_eq!(diff[1]["parameter"], "seed");
+    assert_eq!(diff[1]["before"].to_string(), "9007199254740993");
+    assert_eq!(diff[1]["after"].to_string(), "18446744073709551615");
+    assert_eq!(preview["checkpoint_profile"]["id"], "base");
+    assert_eq!(
+        preview["checkpoint_profile"]["revision"],
+        profile_revision(&api, "base")
+    );
+    assert_eq!(preview["character"]["id"], character);
+    assert_eq!(preview["character_source"], "source_run");
+    assert_eq!(preview["character_change"], Value::Null);
+    let steps = value(preview, "steps");
+    assert_eq!(
+        (steps["value"].clone(), steps["source"].clone()),
+        (json!(30), json!("preset")),
+        "unchanged values keep their sources"
+    );
+    assert_eq!(value(preview, "cfg")["source"], "user");
+
+    let (ok, result) = decide(&client, &paused).await;
+    assert!(ok, "{result}");
+    assert_eq!(result["status"], "queued");
+    assert_eq!(result["derived_from"], source.id);
+    let run = api
+        .core
+        .get_run(result["run_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(run.derived_from.as_deref(), Some(source.id.as_str()));
+    assert_eq!(
+        run.rerun_of, None,
+        "a changed copy is not an identical re-run"
+    );
+    assert_eq!(run.workflow_revision(), source.workflow_revision());
+    assert_eq!(run.character.as_ref().unwrap().id, character);
+    let recorded = preflight(&run);
+    assert_eq!(recorded["checkpoint_profile"], "base");
+    assert_eq!(
+        recorded["checkpoint_profile_revision"],
+        profile_revision(&api, "base")
+    );
+    assert_eq!(recorded["character"]["spec_version"], 1);
+    let graph = api.fake.submitted_graph.lock().unwrap().clone().unwrap();
+    assert_eq!(graph["3"]["inputs"]["cfg"].to_string(), "3.5");
+    assert_eq!(
+        graph["3"]["inputs"]["seed"].to_string(),
+        "18446744073709551615"
+    );
+    assert_eq!(graph["3"]["inputs"]["steps"], 30);
+    assert_eq!(graph["3"]["inputs"]["shift"].to_string(), "-0.0");
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 2);
+    let untouched = api.core.get_run(&source.id).unwrap();
+    assert_eq!(untouched.derived_from, None);
+    assert_eq!(untouched.status, source.status);
+
+    api.fake.complete.store(true, Ordering::SeqCst);
+    wait_for_status(&api, &run.id, RunStatus::Completed).await;
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(PathBuf::from(&run.output_dir).join("run-manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["derived_from"], source.id);
+    assert!(manifest.get("rerun_of").is_none());
+    let shown = api.core.repository().get(&run.id).unwrap();
+    assert_eq!(shown.derived_from.as_deref(), Some(source.id.as_str()));
+    let connection = state_database(&api);
+    let key: String = connection
+        .query_row(
+            "SELECT key FROM run_submission_keys WHERE run_id = ?1",
+            [&run.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(key, paused.confirmation_id);
+}
+
+#[tokio::test]
+async fn a_changed_character_link_or_a_no_op_is_shown_or_refused_explicitly() {
+    let (api, _llm) = start().await;
+    let character = create_character(&api).await;
+    let source = submit_source(&api, None).await;
+
+    let mut link = rerun_changes(&source, json!({"seed": 5}));
+    link["character"] = json!({"id": character, "spec_version": 1});
+    let preview = preview(&api, "rerun_with_changes", &link).await.unwrap();
+    assert_eq!(preview["character_source"], "argument");
+    assert_eq!(
+        preview["character_change"],
+        json!({"before": null, "after": {"id": character, "spec_version": 1}})
+    );
+
+    for (arguments, expected) in [
+        (rerun_changes(&source, json!({})), "changes is empty"),
+        (
+            rerun_changes(&source, json!({"steps": 30})),
+            "leave every value",
+        ),
+        (
+            rerun_changes(&source, json!({"no_such": 1})),
+            "is not a parameter",
+        ),
+        (
+            rerun_changes(&source, json!({"steps": 1000})),
+            "above maximum",
+        ),
+        (
+            json!({"run_id": "run-missing", "changes": {"seed": 1}}),
+            "not found",
+        ),
+    ] {
+        let error = preview_error(&api, &arguments).await;
+        assert!(error.contains(expected), "{arguments}: {error}");
+    }
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
+}
+
+async fn preview_error(api: &ApiHarness, arguments: &Value) -> String {
+    preview(api, "rerun_with_changes", arguments)
+        .await
+        .expect_err(&arguments.to_string())
+        .to_string()
+}
+
+#[tokio::test]
+async fn rerun_with_changes_refuses_when_the_workflow_or_the_profile_changed_since_the_source() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let source = submit_source(&api, None).await;
+    let arguments = rerun_changes(&source, json!({"seed": 5}));
+    let paused = pause_tool(&llm, &client, "rerun_with_changes", arguments.clone()).await;
+
+    let manifest = pack_dir(&api).join("wf.genaimage.json");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, original.replace("Tall canvas", "Taller canvas")).unwrap();
+    let error = preview_error(&api, &arguments).await;
+    assert!(error.contains("changed since run"), "{error}");
+    assert!(error.contains(&source.id), "{error}");
+    assert!(error.contains("Propose a fresh run"), "{error}");
+    let refused = problem(
+        client
+            .decide_assistant_confirmation(
+                &paused.conversation,
+                &paused.confirmation_id,
+                &confirm(&paused),
+            )
+            .await
+            .err()
+            .expect("a changed workflow must refuse the decision"),
+    );
+    assert_eq!(refused.status, StatusCode::CONFLICT.as_u16(), "{refused:?}");
+    let error = invoke(&api, "rerun_with_changes", &arguments, Some("after-change"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("changed since run"), "{error}");
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(api.core.list_runs(10).unwrap().len(), 1);
+
+    fs::write(&manifest, original).unwrap();
+    preview(&api, "rerun_with_changes", &arguments)
+        .await
+        .expect("the same workflow again is accepted");
+    fs::write(
+        pack_dir(&api).join("checkpoints.toml"),
+        PROFILES.replace("steps = 28", "steps = 29"),
+    )
+    .unwrap();
+    let error = preview_error(&api, &arguments).await;
+    assert!(error.contains("checkpoint profile changed"), "{error}");
+    let error = invoke(&api, "rerun_with_changes", &arguments, Some("profile"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("checkpoint profile changed"), "{error}");
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(api.core.list_runs(10).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn retrying_a_rerun_confirmation_gives_one_run_and_a_different_change_is_a_conflict() {
+    let (api, _llm) = start().await;
+    let source = submit_source(&api, None).await;
+    let arguments = rerun_changes(&source, json!({"seed": 5}));
+    let first = invoke(&api, "rerun_with_changes", &arguments, Some("again"))
+        .await
+        .unwrap();
+    let second = invoke(&api, "rerun_with_changes", &arguments, Some("again"))
+        .await
+        .unwrap();
+    assert_eq!(first["run_id"], second["run_id"]);
+    assert_eq!(
+        (&first["replayed"], &second["replayed"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(second["derived_from"], source.id);
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 2);
+
+    // The record answers even after the workflow moved on.
+    let manifest = pack_dir(&api).join("wf.genaimage.json");
+    fs::write(
+        &manifest,
+        fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("Tall canvas", "Taller canvas"),
+    )
+    .unwrap();
+    let third = invoke(&api, "rerun_with_changes", &arguments, Some("again"))
+        .await
+        .unwrap();
+    assert_eq!(third["run_id"], first["run_id"]);
+
+    let error = invoke(
+        &api,
+        "rerun_with_changes",
+        &rerun_changes(&source, json!({"seed": 6})),
+        Some("source"),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("different request") || error.contains("changed since"),
+        "{error}"
+    );
+    let other_source = invoke(
+        &api,
+        "rerun_with_changes",
+        &rerun_changes(&source, json!({"seed": 6})),
+        Some("again"),
+    )
+    .await;
+    assert!(other_source.is_err() || other_source.unwrap()["run_id"] == first["run_id"]);
+    assert_eq!(api.core.list_runs(10).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_changed_copy_is_an_error_that_names_the_run_not_a_success() {
+    let (api, _llm) = start().await;
+    let source = submit_source(&api, None).await;
+    api.fake.fail_submit_response.store(true, Ordering::SeqCst);
+    let error = invoke(
+        &api,
+        "rerun_with_changes",
+        &rerun_changes(&source, json!({"seed": 5})),
+        Some("failing"),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    let derived: Vec<RunRecord> = api
+        .core
+        .list_runs(10)
+        .unwrap()
+        .into_iter()
+        .filter(|run| run.derived_from.is_some())
+        .collect();
+    assert_eq!(derived.len(), 1, "{error}");
+    assert!(error.contains(&derived[0].id), "{error}");
+    assert_ne!(derived[0].status, RunStatus::Queued);
+}
+
+async fn upload_image(api: &ApiHarness, shade: u8) -> String {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([shade, 0, 0])))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let response = api
+        .request(Method::POST, "/api/v1/uploads")
+        .multipart(
+            reqwest::multipart::Form::new().part(
+                "file",
+                reqwest::multipart::Part::bytes(png.into_inner())
+                    .file_name("sketch.png")
+                    .mime_str("image/png")
+                    .unwrap(),
+            ),
+        )
+        .send()
+        .await
+        .unwrap();
+    let body: Value = response.json().await.unwrap();
+    body["upload_id"].as_str().unwrap().to_owned()
+}
+
+fn add_image_input(api: &ApiHarness) {
+    let dir = pack_dir(api);
+    let graph_path = dir.join("workflow.api.json");
+    let mut graph: Value = serde_json::from_slice(&fs::read(&graph_path).unwrap()).unwrap();
+    graph["3"]["inputs"]["reference"] = json!("existing.png");
+    fs::write(&graph_path, serde_json::to_vec(&graph).unwrap()).unwrap();
+    let manifest_path = dir.join("wf.genaimage.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["parameters"]["reference"] = json!({
+        "node": "3", "input": "reference", "kind": "image_upload", "required": false,
+        "widget": "file"
+    });
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn an_image_in_the_changes_must_be_attached_here_but_the_sources_own_image_is_carried() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    add_image_input(&api);
+    let chosen = upload_image(&api, 10).await;
+    let attached = upload_image(&api, 11).await;
+    let stranger = upload_image(&api, 12).await;
+    let mut request = plain_request(&api);
+    request.workflow_revision = Some(workflow_revision(&api, "gen-flow"));
+    request.parameters.insert("reference".into(), json!(chosen));
+    let source = api
+        .core
+        .submit_keyed("with-image".into(), request)
+        .await
+        .unwrap()
+        .run;
+    assert_eq!(source.status, RunStatus::Queued, "{:?}", source.error);
+
+    // The source's own image needs no attachment in this conversation.
+    let carried = preview(
+        &api,
+        "rerun_with_changes",
+        &rerun_changes(&source, json!({"seed": 5})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        carried["carried_image_inputs"],
+        json!([{"parameter": "reference", "value": chosen}])
+    );
+    let uploads = tool(&api, "rerun_with_changes")
+        .referenced_uploads(&rerun_changes(
+            &source,
+            json!({"seed": 5, "reference": stranger}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(uploads, [stranger.clone()]);
+
+    let conversation = create_conversation(&client).await;
+    for (label, image) in [("never attached", stranger.clone())] {
+        llm.set_scripts([
+            tool_script(
+                "call",
+                "rerun_with_changes",
+                rerun_changes(&source, json!({"reference": image})),
+            ),
+            text_script("sorry"),
+        ]);
+        let mut stream = client
+            .send_assistant_message(&conversation, &message(label))
+            .await
+            .unwrap();
+        let (ok, result) = finish(&mut stream).await;
+        assert!(!ok, "{label}: {result}");
+        assert!(
+            result["error"]
+                .as_str()
+                .unwrap()
+                .contains("not attached by the user in this conversation"),
+            "{result}"
+        );
+    }
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
+
+    llm.set_scripts([
+        tool_script(
+            "call",
+            "rerun_with_changes",
+            rerun_changes(&source, json!({"reference": attached})),
+        ),
+        text_script("done"),
+    ]);
+    let mut stream = client
+        .send_assistant_message(
+            &conversation,
+            &SendAssistantMessageRequest {
+                content: vec![AssistantChatContent::Text("use this one".into())],
+                attachments: vec![attached.clone()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let required = pause(&mut stream).await;
+    let preview = required.preview.unwrap();
+    assert_eq!(preview["diff"][0]["parameter"], "reference");
+    assert_eq!(preview["diff"][0]["before"], chosen);
+    assert_eq!(preview["diff"][0]["after"], attached);
+    assert_eq!(preview["carried_image_inputs"], json!([]));
+}

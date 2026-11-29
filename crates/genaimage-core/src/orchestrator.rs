@@ -994,6 +994,31 @@ impl Harness {
         .map_err(transition_task_error)?
     }
 
+    /// The run already recorded under `key`, if it was derived from `from`.
+    /// Another request under the key is a conflict. Nothing is validated
+    /// again, so a record is returned even after the workflow changed.
+    pub async fn find_derived_submission(
+        &self,
+        key: String,
+        from: &str,
+    ) -> Result<Option<KeyedSubmission>> {
+        let Some(run) = self
+            .repository
+            .as_async()
+            .run_for_submission_key(key)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if run.derived_from.as_deref() != Some(from) {
+            return Err(HarnessError::IdempotencyConflict);
+        }
+        Ok(Some(KeyedSubmission {
+            run: self.recover_submission(run).await?.0,
+            replayed: true,
+        }))
+    }
+
     /// What a run was submitted with, read from its verified provenance, for
     /// proposing a changed copy. Nothing is rebuilt from current workflow data:
     /// the values are the recorded, resolved ones, and a run whose recorded
