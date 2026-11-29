@@ -1240,6 +1240,7 @@ fn is_state_conflict(error: &HarnessError) -> bool {
     matches!(
         error,
         HarnessError::WorkflowChanged
+            | HarnessError::SourceWorkflowChanged { .. }
             | HarnessError::CheckpointProfileChanged
             | HarnessError::CharacterSpecConflict { .. }
             | HarnessError::CharacterConflict(_)
@@ -1529,7 +1530,8 @@ async fn process_tool_calls(
         }
         if tool.requires_confirmation() {
             let tier = tool.confirmation_tier();
-            let preview = match tool.preview(&call.arguments).await {
+            let confirmation_id = Uuid::new_v4().to_string();
+            let preview = match tool.preview_for(&confirmation_id, &call.arguments).await {
                 Ok(preview) => preview,
                 Err(error) => {
                     let error = error.to_string();
@@ -1556,6 +1558,7 @@ async fn process_tool_calls(
             let confirmation = service
                 .store
                 .create_confirmation(NewAssistantConfirmation {
+                    id: confirmation_id,
                     conversation_id: conversation_id.to_owned(),
                     tool_call_id: call.id.clone(),
                     tool: call.name.clone(),
@@ -1731,7 +1734,7 @@ async fn confirmation_preview(
     confirmation_id: &str,
     arguments: &Value,
 ) -> Result<AssistantConfirmationPreview> {
-    let preview = tool.preview(arguments).await?;
+    let preview = tool.preview_for(confirmation_id, arguments).await?;
     Ok(AssistantConfirmationPreview {
         preview_token: preview_token(confirmation_id, arguments, &preview),
         preview,

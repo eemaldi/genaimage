@@ -441,6 +441,23 @@ fn pending_items(connection: &Connection, id: &str) -> Result<Vec<(u32, Value)>>
 }
 
 impl AsyncRunRepository {
+    /// The batch recorded under `key`, whatever request it was recorded for.
+    pub(crate) async fn batch_for_key(&self, key: String) -> Result<Option<BatchRecord>> {
+        self.call(move |repo| {
+            repo.guarded_read(|connection| {
+                let id: Option<String> = connection
+                    .query_row(
+                        "SELECT id FROM batches WHERE idempotency_key = ?1",
+                        [&key],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                id.map(|id| load_batch(connection, &id)).transpose()
+            })
+        })
+        .await
+    }
+
     pub(crate) async fn find_batch(
         &self,
         key: String,

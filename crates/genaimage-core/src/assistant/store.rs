@@ -171,6 +171,8 @@ pub struct AssistantToolConfirmation {
 
 #[derive(Clone, Debug)]
 pub struct NewAssistantConfirmation {
+    /// Allocated before the preview, so a preview can depend on it.
+    pub id: String,
     pub conversation_id: String,
     pub tool_call_id: String,
     pub tool: String,
@@ -604,7 +606,7 @@ fn create_confirmation(
     repository: &RunRepository,
     new: NewAssistantConfirmation,
 ) -> Result<AssistantToolConfirmation> {
-    let id = Uuid::new_v4().to_string();
+    let id = new.id.clone();
     let now = timestamp();
     repository.guarded(|connection| {
         load_conversation(connection, &new.conversation_id)?;
@@ -867,13 +869,17 @@ fn recover_invoking_confirmations(
 
 const OUTCOME_UNKNOWN: &str = "Outcome unknown. The process stopped after invocation started; check the external operation before continuing and never blindly retry it.";
 
-/// What an interrupted invocation may have written. A `submit_run` keys its run
-/// by the confirmation ID, so the run, if one was reserved, can be named.
+/// What an interrupted invocation may have written. A `submit_run` or
+/// `rerun_with_changes` keys its run, and a `submit_variations` its batch, by
+/// the confirmation ID, so what was reserved, if anything, can be named.
 fn unknown_outcome_message(
     connection: &rusqlite::Connection,
     current: &AssistantToolConfirmation,
 ) -> Result<String> {
-    if current.tool != "submit_run" {
+    if current.tool == "submit_variations" {
+        return unknown_batch_message(connection, &current.id);
+    }
+    if !matches!(current.tool.as_str(), "submit_run" | "rerun_with_changes") {
         return Ok(OUTCOME_UNKNOWN.into());
     }
     let run: Option<(String, String)> = connection
@@ -893,6 +899,47 @@ fn unknown_outcome_message(
             "{OUTCOME_UNKNOWN} No run was found under this confirmation. Check list_runs before submitting anything again."
         ),
     })
+}
+
+fn unknown_batch_message(
+    connection: &rusqlite::Connection,
+    confirmation_id: &str,
+) -> Result<String> {
+    let batch: Option<(String, String, i64)> = connection
+        .query_row(
+            "SELECT id, state, item_count FROM batches WHERE idempotency_key = ?1",
+            [confirmation_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, state, item_count)) = batch else {
+        return Ok(format!(
+            "{OUTCOME_UNKNOWN} No batch was found under this confirmation. Check list_runs before submitting anything again."
+        ));
+    };
+    let mut statement = connection
+        .prepare("SELECT id, status FROM runs WHERE batch_id = ?1 ORDER BY batch_index LIMIT 32")?;
+    let runs = statement
+        .query_map([&id], |row| {
+            Ok(format!(
+                "{} ({})",
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let runs = if runs.is_empty() {
+        "no item has a run yet".to_owned()
+    } else {
+        format!(
+            "{} of {item_count} items have a run: {}",
+            runs.len(),
+            runs.join(", ")
+        )
+    };
+    Ok(format!(
+        "{OUTCOME_UNKNOWN} Batch '{id}' was written under this confirmation (state {state}); {runs}. Do not submit it again; check run_status for each run."
+    ))
 }
 
 fn clear_awaiting_state(connection: &rusqlite::Connection, message_id: &str) -> Result<()> {

@@ -1369,3 +1369,455 @@ async fn an_unknown_submit_outcome_names_the_run_written_under_its_confirmation(
     assert!(written.contains(run_id.as_str()), "{written}");
     assert!(written.contains("Do not submit it again"), "{written}");
 }
+
+async fn preview_confirmed(api: &ApiHarness, arguments: Value) -> genaimage_core::Result<Value> {
+    Ok(tool(api, "submit_variations")
+        .preview_for("confirmation", &arguments)
+        .await?
+        .expect("a confirmation tool previews"))
+}
+
+fn variation_arguments(api: &ApiHarness, sweep: Value) -> Value {
+    let mut arguments = run_arguments(api);
+    arguments["parameters"]
+        .as_object_mut()
+        .unwrap()
+        .remove("seed");
+    arguments["sweep"] = sweep;
+    arguments
+}
+
+fn derived_seed(confirmation_id: &str, candidate: usize) -> u64 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!(
+        "genaimage.variations.seed.v1\0{confirmation_id}\0{candidate}"
+    ));
+    u64::from_be_bytes(digest[..8].try_into().unwrap())
+}
+
+fn submitted_seeds(api: &ApiHarness) -> Vec<String> {
+    api.fake
+        .submitted_graphs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|graph| graph["3"]["inputs"]["seed"].to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn variations_show_every_item_and_the_seeds_that_run_are_the_seeds_that_were_shown() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let character = create_character(&api).await;
+    let mut arguments = variation_arguments(&api, json!({"count": 4}));
+    arguments["character"] = json!({"id": character, "spec_version": 1});
+    let paused = pause_tool(&llm, &client, "submit_variations", arguments.clone()).await;
+    nothing_was_submitted(&api);
+
+    let expected: Vec<u64> = (0..4)
+        .map(|candidate| derived_seed(&paused.confirmation_id, candidate))
+        .collect();
+    let preview = &paused.preview;
+    assert_eq!(preview["item_count"], 4);
+    assert_eq!(preview["sweep"]["kind"], "count");
+    assert_eq!(preview["sweep"]["parameter"], "seed");
+    assert_eq!(preview["sweep"]["generated"], true);
+    assert!(preview["sweep"]["derivation"]
+        .as_str()
+        .unwrap()
+        .contains("confirmation"));
+    let shown: Vec<String> = preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["differs"]["seed"].to_string())
+        .collect();
+    assert_eq!(
+        shown,
+        expected.iter().map(u64::to_string).collect::<Vec<_>>(),
+        "exact u64 values, derived from the confirmation ID"
+    );
+    assert_eq!(preview["checkpoint_profile"]["id"], "base");
+    assert_eq!(preview["character"]["id"], character);
+    let shared: Vec<(String, String)> = preview["shared_values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["parameter"].as_str().unwrap().to_owned(),
+                row["source"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        shared.contains(&("steps".into(), "preset".into())),
+        "{shared:?}"
+    );
+    assert!(shared.contains(&("cfg".into(), "checkpoint_profile".into())));
+    assert!(shared.contains(&("checkpoint".into(), "user".into())));
+    assert!(shared.iter().all(|(name, _)| name != "seed"));
+
+    // The preview of an edit keeps the seeds; an edit to fewer is a prefix.
+    let reviewed = client
+        .preview_assistant_confirmation(
+            &paused.conversation,
+            &paused.confirmation_id,
+            &AssistantConfirmationPreviewRequest {
+                arguments: arguments.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(reviewed.preview.as_ref(), Some(&paused.preview));
+    assert_eq!(reviewed.preview_token, paused.preview_token);
+
+    let (ok, result) = decide(&client, &paused).await;
+    assert!(ok, "{result}");
+    assert_eq!(result["state"], "submitted");
+    assert_eq!(result["in_progress"], false);
+    assert_eq!(result["replayed"], false);
+    assert!(result["note"]
+        .as_str()
+        .unwrap()
+        .contains("none is finished"));
+    let items = result["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    assert!(items.iter().all(|item| item["status"] == "queued"));
+    assert_eq!(
+        submitted_seeds(&api),
+        expected.iter().map(u64::to_string).collect::<Vec<_>>()
+    );
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 4);
+    for item in items {
+        let run = api.core.get_run(item["run_id"].as_str().unwrap()).unwrap();
+        assert_eq!(run.character.as_ref().unwrap().id, character);
+        assert_eq!(run.batch_id.as_deref(), result["batch_id"].as_str());
+        let recorded = preflight(&run);
+        assert_eq!(recorded["checkpoint_profile"], "base");
+        assert_eq!(recorded["character"]["spec_version"], 1);
+    }
+    let connection = rusqlite::Connection::open(api.core.config().state_database.clone()).unwrap();
+    let key: String = connection
+        .query_row("SELECT idempotency_key FROM batches", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(key, paused.confirmation_id);
+}
+
+#[tokio::test]
+async fn explicit_seeds_and_a_grid_keep_every_number_exactly() {
+    let (api, _llm) = start().await;
+    let seeds = variation_arguments(
+        &api,
+        json!({"seeds": [18446744073709551615_u64, 9007199254740993_u64, 0]}),
+    );
+    let shown = preview(&api, "submit_variations", &seeds).await.unwrap();
+    assert_eq!(shown["sweep"]["generated"], false);
+    assert_eq!(
+        serde_json::to_string(&shown["sweep"]["values"]).unwrap(),
+        "[18446744073709551615,9007199254740993,0]"
+    );
+    let result = invoke(&api, "submit_variations", &seeds, Some("seeds"))
+        .await
+        .unwrap();
+    assert_eq!(result["items"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        submitted_seeds(&api),
+        ["18446744073709551615", "9007199254740993", "0"]
+    );
+
+    let grid = variation_arguments(
+        &api,
+        json!({"parameter": "cfg", "values": [2.0, 2.5, 3, -0.0]}),
+    );
+    let mut grid = grid;
+    grid["parameters"]["seed"] = json!(5);
+    let shown = preview(&api, "submit_variations", &grid).await.unwrap();
+    assert_eq!(shown["sweep"]["kind"], "grid");
+    assert_eq!(
+        serde_json::to_string(&shown["sweep"]["values"]).unwrap(),
+        "[2.0,2.5,3,-0.0]"
+    );
+    assert!(shown["shared_values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["parameter"] != "cfg"));
+    invoke(&api, "submit_variations", &grid, Some("grid"))
+        .await
+        .unwrap();
+    let cfgs: Vec<String> = api
+        .fake
+        .submitted_graphs
+        .lock()
+        .unwrap()
+        .iter()
+        .skip(3)
+        .map(|graph| graph["3"]["inputs"]["cfg"].to_string())
+        .collect();
+    assert_eq!(cfgs, ["2.0", "2.5", "3", "-0.0"]);
+}
+
+#[tokio::test]
+async fn variations_are_capped_and_each_malformed_sweep_is_refused_before_anything_is_written() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let seeds: Vec<u64> = (1..=17).collect();
+    let preview = |api: &ApiHarness, arguments: Value| {
+        let tool = tool(api, "submit_variations");
+        async move { tool.preview_for("confirmation", &arguments).await }
+    };
+    for sweep in [
+        json!({"seeds": seeds}),
+        json!({"count": 17}),
+        json!({"count": 0}),
+        json!({}),
+        json!({"count": 2, "seeds": [1, 2]}),
+        json!({"parameter": "cfg"}),
+        json!({"parameter": "cfg", "values": [1.0, 1.0]}),
+        json!({"seed_parameter": "steps", "count": 2}),
+        json!({"parameter": "no_such_parameter", "values": [1]}),
+    ] {
+        let arguments = variation_arguments(&api, sweep.clone());
+        let error = preview(&api, arguments.clone())
+            .await
+            .expect_err(&sweep.to_string());
+        assert!(!error.to_string().is_empty());
+        let error = invoke(&api, "submit_variations", &arguments, Some("refused"))
+            .await
+            .expect_err(&sweep.to_string());
+        assert!(!error.to_string().is_empty(), "{sweep}");
+    }
+    let cap = preview_confirmed(&api, variation_arguments(&api, json!({"count": 16})))
+        .await
+        .unwrap();
+    assert_eq!(cap["item_count"], 16);
+    let error = preview_confirmed(&api, variation_arguments(&api, json!({"seeds": seeds})))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("at most 16") && error.contains("17"),
+        "{error}"
+    );
+    let mut overlap = variation_arguments(&api, json!({"count": 2}));
+    overlap["parameters"]["seed"] = json!(5);
+    let error = preview_confirmed(&api, overlap)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("set it in only one place"), "{error}");
+    nothing_was_submitted(&api);
+    assert!(api
+        .core
+        .list_batches(None, None, None)
+        .await
+        .unwrap()
+        .0
+        .is_empty());
+
+    // Through the chat the schema itself refuses an oversized count.
+    let conversation = create_conversation(&client).await;
+    llm.set_scripts([
+        tool_script(
+            "call",
+            "submit_variations",
+            variation_arguments(&api, json!({"count": 17})),
+        ),
+        text_script("fewer, then"),
+    ]);
+    let mut stream = client
+        .send_assistant_message(&conversation, &message("seventeen please"))
+        .await
+        .unwrap();
+    let (ok, result) = finish(&mut stream).await;
+    assert!(!ok, "{result}");
+    nothing_was_submitted(&api);
+}
+
+#[tokio::test]
+async fn retrying_a_variation_confirmation_gives_one_batch_and_never_resubmits() {
+    let (api, _llm) = start().await;
+    let arguments = variation_arguments(&api, json!({"count": 3}));
+    let first = invoke(&api, "submit_variations", &arguments, Some("retry"))
+        .await
+        .unwrap();
+    let second = invoke(&api, "submit_variations", &arguments, Some("retry"))
+        .await
+        .unwrap();
+    assert_eq!(first["batch_id"], second["batch_id"]);
+    assert_eq!(
+        (&first["replayed"], &second["replayed"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(first["items"], second["items"]);
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        api.core
+            .list_batches(None, None, None)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(api.core.list_runs(10).unwrap().len(), 3);
+
+    // The workflow moved on after the batch was recorded: the record still answers.
+    let manifest = pack_dir(&api).join("wf.genaimage.json");
+    fs::write(
+        &manifest,
+        fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("Tall canvas", "Taller canvas"),
+    )
+    .unwrap();
+    let third = invoke(&api, "submit_variations", &arguments, Some("retry"))
+        .await
+        .unwrap();
+    assert_eq!(third["batch_id"], first["batch_id"]);
+    assert_eq!(third["replayed"], true);
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 3);
+
+    let mut other = arguments.clone();
+    other["sweep"] = json!({"count": 2});
+    let error = invoke(&api, "submit_variations", &other, Some("retry"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("different request") || error.contains("changed since"),
+        "{error}"
+    );
+    let error = invoke(&api, "submit_variations", &arguments, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("requires a confirmation ID"), "{error}");
+}
+
+#[tokio::test]
+async fn a_batch_that_did_not_fully_reach_the_queue_is_an_error_naming_what_was_written() {
+    let (api, _llm) = start().await;
+    api.fake.fail_submit_on_call.store(2, Ordering::SeqCst);
+    let arguments = variation_arguments(&api, json!({"seeds": [1, 2, 3]}));
+    let error = invoke(&api, "submit_variations", &arguments, Some("partial"))
+        .await
+        .unwrap_err()
+        .to_string();
+    let runs = api.core.list_runs(10).unwrap();
+    assert!(!runs.is_empty());
+    for run in &runs {
+        assert!(error.contains(&run.id), "{error}");
+    }
+    assert!(
+        error.contains("partial") || error.contains("failed"),
+        "{error}"
+    );
+    assert!(
+        error.contains("never submit the same variations again"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn an_interrupted_variation_invocation_settles_as_outcome_unknown_naming_its_batch() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    for written in [false, true] {
+        let arguments = variation_arguments(&api, json!({"count": 2}));
+        let paused = pause_tool(&llm, &client, "submit_variations", arguments.clone()).await;
+        let batch_id = if written {
+            let result = invoke(
+                &api,
+                "submit_variations",
+                &arguments,
+                Some(&paused.confirmation_id),
+            )
+            .await
+            .unwrap();
+            Some(result["batch_id"].as_str().unwrap().to_owned())
+        } else {
+            None
+        };
+        state_database(&api).execute(
+            "UPDATE assistant_tool_confirmations SET status = 'invoking', decision = 'confirm', effective_arguments_json = proposed_arguments_json, decided_at = created_at WHERE id = ?1",
+            [&paused.confirmation_id],
+        ).unwrap();
+        let detail = client
+            .assistant_conversation(
+                &paused.conversation,
+                &genaimage_api::AssistantConversationDetailQuery::default(),
+            )
+            .await
+            .unwrap();
+        let genaimage_api::AssistantChatMessage::Tool { result, .. } =
+            &detail.messages.last().unwrap().content
+        else {
+            panic!("expected the settled tool message");
+        };
+        let message = result["error"].as_str().unwrap();
+        assert!(message.starts_with("Outcome unknown."), "{message}");
+        match batch_id {
+            Some(id) => {
+                assert!(message.contains(&id), "{message}");
+                assert!(message.contains("Do not submit it again"), "{message}");
+            }
+            None => assert!(message.contains("No batch was found"), "{message}"),
+        }
+        let error = client
+            .decide_assistant_confirmation(
+                &paused.conversation,
+                &paused.confirmation_id,
+                &confirm(&paused),
+            )
+            .await
+            .err()
+            .expect("an outcome_unknown confirmation must not replay");
+        assert_eq!(problem(error).status, StatusCode::CONFLICT.as_u16());
+    }
+    assert_eq!(
+        api.fake.prompt_calls.load(Ordering::SeqCst),
+        2,
+        "only the written batch"
+    );
+}
+
+#[tokio::test]
+async fn a_profile_that_changed_after_review_refuses_the_variations_at_decision_time() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let paused = pause_tool(
+        &llm,
+        &client,
+        "submit_variations",
+        variation_arguments(&api, json!({"count": 2})),
+    )
+    .await;
+    fs::write(
+        pack_dir(&api).join("checkpoints.toml"),
+        PROFILES.replace("steps = 28", "steps = 29"),
+    )
+    .unwrap();
+    let error = problem(
+        client
+            .decide_assistant_confirmation(
+                &paused.conversation,
+                &paused.confirmation_id,
+                &confirm(&paused),
+            )
+            .await
+            .err()
+            .expect("a changed profile must be refused"),
+    );
+    assert_eq!(error.status, StatusCode::CONFLICT.as_u16(), "{error:?}");
+    nothing_was_submitted(&api);
+    assert!(api
+        .core
+        .list_batches(None, None, None)
+        .await
+        .unwrap()
+        .0
+        .is_empty());
+}

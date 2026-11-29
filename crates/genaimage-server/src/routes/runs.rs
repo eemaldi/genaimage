@@ -563,6 +563,7 @@ pub(super) fn run_response(run: RunRecord) -> api::RunResponse {
         workflow_sha256: run.workflow_sha256,
         workflow_revision,
         rerun_of: run.rerun_of,
+        derived_from: run.derived_from,
         status: api_status(run.status),
         parameters: run.parameters,
         error: run.error,

@@ -782,6 +782,7 @@ fn legacy_generic_run_and_manifest_are_still_readable() {
             workflow_sha256: run.workflow_sha256,
             workflow_manifest_sha256: None,
             rerun_of: None,
+            derived_from: None,
             generation_mode: run.generation_mode,
             status: RunStatus::Queued,
             parameters: run.parameters,

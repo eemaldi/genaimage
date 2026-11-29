@@ -2270,6 +2270,12 @@ export interface components {
             completed_at?: string | null;
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description The run this one was proposed from with changes (by the assistant's
+             *     `rerun_with_changes`). It is not an identical re-run, so `rerun_of`
+             *     stays empty.
+             */
+            derived_from?: string | null;
             error?: string | null;
             id: string;
             /** @description Node diagnostics from an accepted submission, if any. */

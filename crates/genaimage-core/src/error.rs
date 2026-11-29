@@ -32,6 +32,9 @@ pub enum HarnessError {
     WorkflowChanged,
     #[error("The checkpoint profile changed since it was reviewed.")]
     CheckpointProfileChanged,
+    /// A changed copy of a run is pinned to the run's own workflow revision.
+    #[error("The workflow changed since run '{run_id}' was submitted, so it cannot be changed and run again as it was. Propose a fresh run from the current workflow instead. Nothing was written.")]
+    SourceWorkflowChanged { run_id: String },
     #[error("cannot resolve workflow ID '{id}' unambiguously: workflow directory or entry '{}' could not be inspected ({reason}); fix permissions or repair the path and retry", path.display())]
     WorkflowDiscoveryIncomplete {
         id: String,

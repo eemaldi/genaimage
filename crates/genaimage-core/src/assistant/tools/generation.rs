@@ -28,24 +28,24 @@ pub(super) fn generation_tools(harness: &Arc<Harness>) -> Vec<Arc<dyn AssistantT
 /// optional; nothing is inferred when they are absent.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RunArguments {
-    workflow_id: String,
-    workflow_revision: String,
+pub(super) struct RunArguments {
+    pub(super) workflow_id: String,
+    pub(super) workflow_revision: String,
     #[serde(default)]
-    preset: Option<String>,
-    parameters: BTreeMap<String, Value>,
+    pub(super) preset: Option<String>,
+    pub(super) parameters: BTreeMap<String, Value>,
     #[serde(default)]
-    checkpoint_profile: Option<String>,
+    pub(super) checkpoint_profile: Option<String>,
     #[serde(default)]
-    checkpoint_profile_revision: Option<String>,
+    pub(super) checkpoint_profile_revision: Option<String>,
     #[serde(default)]
-    character: Option<CharacterLink>,
+    pub(super) character: Option<CharacterLink>,
 }
 
 impl RunArguments {
     /// The request exactly as reviewed: user values only, so that the core
     /// layers the profile itself and records where each value came from.
-    fn request(&self) -> RunRequest {
+    pub(super) fn request(&self) -> RunRequest {
         RunRequest {
             workflow: self.workflow_id.clone(),
             workflow_revision: Some(self.workflow_revision.clone()),
@@ -60,7 +60,7 @@ impl RunArguments {
 
     /// A chat always has a review step, so a profile is named together with
     /// the revision the user saw, even though the HTTP API allows omitting it.
-    fn check_profile_pairing(&self) -> Result<()> {
+    pub(super) fn check_profile_pairing(&self) -> Result<()> {
         match (&self.checkpoint_profile, &self.checkpoint_profile_revision) {
             (Some(_), None) => Err(HarnessError::InvalidToolArguments(
                 "checkpoint_profile must be named together with checkpoint_profile_revision, both taken from inspect_workflow or list_checkpoints; a profile is never applied without the revision that was reviewed".into(),
@@ -73,7 +73,7 @@ impl RunArguments {
     }
 }
 
-fn run_schema() -> Value {
+pub(super) fn run_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -101,7 +101,7 @@ fn run_schema() -> Value {
 /// Validates the request as the core will at submission and returns the
 /// preview shown to the user. It reads, never writes, and is deterministic for
 /// unchanged workflows, packs and characters, because every decision re-runs it.
-async fn resolve_run(harness: &Arc<Harness>, arguments: &RunArguments) -> Result<Value> {
+pub(super) async fn resolve_run(harness: &Arc<Harness>, arguments: &RunArguments) -> Result<Value> {
     arguments.check_profile_pairing()?;
     let workflow = load_workflow(
         harness,
@@ -171,7 +171,7 @@ async fn resolve_run(harness: &Arc<Harness>, arguments: &RunArguments) -> Result
     }))
 }
 
-async fn layer(
+pub(super) async fn layer(
     harness: &Arc<Harness>,
     workflow: &LoadedWorkflow,
     arguments: &RunArguments,
@@ -192,7 +192,7 @@ async fn layer(
 
 /// An unknown character or spec version is an error here, before anything is
 /// written. Spec versions are append-only, so a verified link stays valid.
-async fn character_summary(harness: &Harness, link: &CharacterLink) -> Result<Value> {
+pub(super) async fn character_summary(harness: &Harness, link: &CharacterLink) -> Result<Value> {
     let service = harness.characters();
     let character = service.get_character(&link.id).await?;
     service
@@ -212,7 +212,7 @@ async fn character_summary(harness: &Harness, link: &CharacterLink) -> Result<Va
 /// Preset and workflow defaults come from the workflow, not the assistant, and
 /// the preview shows them as inherited values. A request that names no workflow
 /// the harness can load has nothing to check; its own validation reports that.
-fn run_upload_references(harness: &Harness, arguments: &Value) -> Result<Vec<String>> {
+pub(super) fn run_upload_references(harness: &Harness, arguments: &Value) -> Result<Vec<String>> {
     let (Some(workflow_id), Some(parameters)) = (
         arguments.get("workflow_id").and_then(Value::as_str),
         arguments.get("parameters").and_then(Value::as_object),
@@ -242,7 +242,7 @@ fn run_upload_references(harness: &Harness, arguments: &Value) -> Result<Vec<Str
         .collect()
 }
 
-fn json_kind(value: &Value) -> &'static str {
+pub(super) fn json_kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
@@ -338,34 +338,38 @@ impl AssistantTool for SubmitRunTool {
             .await
         {
             Ok(submission) => submission_result(&arguments, submission),
-            Err(error) => Err(self.name_written_run(&confirmation_id, error).await),
+            Err(error) => Err(name_written_run(&self.0, &confirmation_id, error).await),
         }
     }
 }
 
-impl SubmitRunTool {
-    /// A failure after the run was reserved must say which run was written, so
-    /// that nothing is submitted a second time.
-    async fn name_written_run(&self, confirmation_id: &str, error: HarnessError) -> HarnessError {
-        match self
-            .0
-            .run_for_submission_key(confirmation_id.to_owned())
-            .await
-        {
-            Ok(Some(run)) => HarnessError::RunConflict(format!(
-                "run '{}' was written (status {}) but the submission failed: {error}. Do not resubmit; check run_status for '{}'.",
-                run.id,
-                run.status.as_str(),
-                run.id
-            )),
-            _ => error,
-        }
+/// A failure after the run was reserved must say which run was written, so
+/// that nothing is submitted a second time.
+pub(super) async fn name_written_run(
+    harness: &Harness,
+    confirmation_id: &str,
+    error: HarnessError,
+) -> HarnessError {
+    match harness
+        .run_for_submission_key(confirmation_id.to_owned())
+        .await
+    {
+        Ok(Some(run)) => HarnessError::RunConflict(format!(
+            "run '{}' was written (status {}) but the submission failed: {error}. Do not resubmit; check run_status for '{}'.",
+            run.id,
+            run.status.as_str(),
+            run.id
+        )),
+        _ => error,
     }
 }
 
 /// A run that was recorded but did not reach the queue is an error that says
 /// what was written, never a successful submission.
-fn submission_result(arguments: &RunArguments, submission: KeyedSubmission) -> Result<Value> {
+pub(super) fn submission_result(
+    arguments: &RunArguments,
+    submission: KeyedSubmission,
+) -> Result<Value> {
     let KeyedSubmission { run, replayed } = submission;
     let advice = match run.status {
         RunStatus::Failed => Some("it failed before it was queued; it will not run"),
@@ -400,6 +404,9 @@ fn submission_result(arguments: &RunArguments, submission: KeyedSubmission) -> R
         "character": run.character,
         "replayed": replayed
     });
+    if let Some(source) = &run.derived_from {
+        result["derived_from"] = json!(source);
+    }
     if in_progress {
         result["note"] = json!("The submission under this confirmation is still in progress and is not confirmed as queued. Check run_status for this run_id; do not submit again and do not call it queued or started.");
     }

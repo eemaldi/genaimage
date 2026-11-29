@@ -3756,6 +3756,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "derived_from": {
+            "description": "The run this one was proposed from with changes (by the assistant's\n`rerun_with_changes`). It is not an identical re-run, so `rerun_of`\nstays empty.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "error": {
             "type": [
               "string",

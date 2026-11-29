@@ -13,6 +13,7 @@ use crate::{
 mod characters;
 mod generation;
 mod read;
+mod variations;
 
 const WORKFLOW_LIST_LIMIT: usize = 50;
 const RUN_OUTPUT_LIMIT: usize = 50;
@@ -69,6 +70,7 @@ pub fn builtin_assistant_tools(
     ];
     tools.extend(read::read_tools(&harness));
     tools.extend(generation::generation_tools(&harness));
+    tools.extend(variations::variation_tools(&harness));
     tools.extend(characters::character_tools(&harness));
     tools
 }

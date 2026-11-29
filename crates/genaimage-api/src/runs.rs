@@ -69,6 +69,11 @@ pub struct RunResponse {
     /// The source run ID when this run was created by a re-run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rerun_of: Option<String>,
+    /// The run this one was proposed from with changes (by the assistant's
+    /// `rerun_with_changes`). It is not an identical re-run, so `rerun_of`
+    /// stays empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_from: Option<String>,
     pub status: RunStatus,
     pub parameters: Value,
     pub error: Option<String>,

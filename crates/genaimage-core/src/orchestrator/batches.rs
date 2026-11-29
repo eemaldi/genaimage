@@ -390,6 +390,20 @@ impl Harness {
         })
     }
 
+    /// The batch recorded under `key` for whatever request, for reporting what
+    /// an interrupted or failed keyed batch wrote.
+    pub async fn batch_for_submission_key(&self, key: &str) -> Result<Option<BatchView>> {
+        match self
+            .repository
+            .as_async()
+            .batch_for_key(key.to_owned())
+            .await?
+        {
+            Some(record) => Ok(Some(self.batch_view(record).await?)),
+            None => Ok(None),
+        }
+    }
+
     pub async fn get_batch(&self, id: &str) -> Result<BatchView> {
         let record = self.repository.as_async().get_batch(id).await?;
         self.batch_view(record).await
