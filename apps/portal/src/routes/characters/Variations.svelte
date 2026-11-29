@@ -371,6 +371,15 @@
     padding: var(--space-1) var(--space-3);
     border-block-end: 1px solid var(--border);
   }
+  tbody th {
+    white-space: nowrap;
+  }
+  td:last-child {
+    min-width: 11rem;
+  }
+  table {
+    width: 100%;
+  }
   .value {
     font-family: var(--font-code);
     overflow-wrap: anywhere;

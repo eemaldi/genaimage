@@ -100,6 +100,10 @@ export function promptVariables(
 
 export const tidyPrompt = (text: string) => text.replace(/ {2,}/g, ' ').trim();
 
+/** A long digest is shortened in a table cell; the full revision is shown beside the review. */
+const shortRevision = (revision: string) =>
+  revision.length > 24 ? `${revision.slice(0, 19)}…` : revision;
+
 export type SourceContext = {
   /** The real origin of a value the user did not type, such as a seed the browser drew. */
   origin?: string;
@@ -119,7 +123,7 @@ export function sourceLabel(
       const profile = workflow.checkpoint_profiles?.find(
         ({ id }) => id === value.checkpoint_profile,
       );
-      return `Checkpoint profile “${profile?.label ?? value.checkpoint_profile ?? 'unknown'}” (${value.checkpoint_profile ?? 'unknown'}${profileRevision ? `, revision ${profileRevision}` : ''})`;
+      return `Checkpoint profile “${profile?.label ?? value.checkpoint_profile ?? 'unknown'}” (${value.checkpoint_profile ?? 'unknown'}${profileRevision ? `, revision ${shortRevision(profileRevision)}` : ''})`;
     }
     case 'preset': {
       const label = workflow.preset_info?.[preset]?.label ?? preset;
