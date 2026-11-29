@@ -46,6 +46,8 @@
   import InheritedList from './InheritedList.svelte';
   import { clearPending, loadPending, savePending } from './storage';
   import { toProblem, isDefinitive } from './problem';
+  import { advancedSummary, showAdvanced } from '../../lib/ui/advanced';
+  import AdvancedToggle from '../../lib/ui/AdvancedToggle.svelte';
   import { viewLabel, type View } from './spec';
 
   type SpecVersion = components['schemas']['SpecVersionResponse'];
@@ -642,8 +644,15 @@
         {#if promptProblem}<ProblemDetails problem={promptProblem} />{/if}
       </div>
 
-      <details>
-        <summary>Advanced settings</summary>
+      <AdvancedToggle />
+      <details open={$showAdvanced}>
+        <summary
+          >{advancedSummary(
+            'Advanced settings',
+            advancedNames.length,
+            $showAdvanced,
+          )}</summary
+        >
         <p>
           These stay at the workflow’s defaults unless you change them. The seed
           is random for each review unless you lock one.

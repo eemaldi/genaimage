@@ -1,5 +1,6 @@
 export const sections = [
-  { path: '/', label: 'Dashboard', key: 'd' },
+  { path: '/', label: 'Chat', key: 'h' },
+  { path: '/dashboard', label: 'Dashboard', key: 'd' },
   { path: '/generate', label: 'Generate', key: 'g' },
   { path: '/jobs', label: 'Jobs', key: 'j' },
   { path: '/gallery', label: 'Gallery', key: 'a' },

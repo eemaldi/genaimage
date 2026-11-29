@@ -1,7 +1,11 @@
 <script lang="ts">
   import { formatExactJson } from '../api/client';
   import Button from '../ui/Button.svelte';
+  import { api } from '../api/client';
   import { asRecord, generateAction } from './card-utils';
+  import { confirmedOutputs, submittedRunId } from './output-refs';
+  import OutputThumbnails from './OutputThumbnails.svelte';
+  import type { OutputRef } from './output-refs';
 
   let {
     tool,
@@ -29,6 +33,31 @@
     ok === true && (tool !== 'submit_run' || runId !== undefined),
   );
   const failed = $derived(ok === false);
+  const listed = $derived(confirmedOutputs(tool, ok, result));
+  let fetched = $state.raw<OutputRef[]>([]);
+  const outputs = $derived(listed.length ? listed : fetched);
+
+  $effect(() => {
+    const id = submittedRunId(tool, ok, result);
+    if (!id) return;
+    const controller = new AbortController();
+    api
+      .listOutputs(
+        { run: id, status: 'completed', limit: 50 },
+        { signal: controller.signal },
+      )
+      .then((page) => {
+        if (!controller.signal.aborted)
+          fetched = page.outputs.map(({ id: output, run_id }) => ({
+            id: output,
+            runId: run_id,
+          }));
+      })
+      .catch(() => {
+        /* Without confirmed outputs the card shows none. */
+      });
+    return () => controller.abort();
+  });
   const generated = $derived(
     tool === 'propose_run' && confirmed ? generateAction(result) : undefined,
   );
@@ -90,6 +119,7 @@
     {/if}
   </div>
 </details>
+<OutputThumbnails {outputs} />
 
 <style>
   .tool-card {

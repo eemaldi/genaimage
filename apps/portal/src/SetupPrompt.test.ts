@@ -54,11 +54,11 @@ it('does not reopen after dismissal but the Setup link reopens it', async () => 
   await user.click(
     await screen.findByRole('button', { name: 'Dismiss setup' }),
   );
-  await screen.findByRole('heading', { name: 'Dashboard', level: 1 });
+  await screen.findByRole('heading', { name: 'Assistant', level: 1 });
   cleanup();
   window.location.hash = '#/';
   render(App);
-  await screen.findByRole('heading', { name: 'Dashboard', level: 1 });
+  await screen.findByRole('heading', { name: 'Assistant', level: 1 });
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(window.location.hash).toBe('#/');
   await user.click(screen.getByRole('link', { name: 'Setup' }));

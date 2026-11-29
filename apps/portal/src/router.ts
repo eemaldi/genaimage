@@ -24,7 +24,8 @@ export type RouteProps = {
 type Route = { pattern: string; component: Component<RouteProps> };
 
 const routes: Route[] = [
-  { pattern: '/', component: Dashboard },
+  { pattern: '/', component: Assistant },
+  { pattern: '/dashboard', component: Dashboard },
   { pattern: '/generate', component: Generate },
   { pattern: '/jobs', component: Jobs },
   { pattern: '/gallery', component: Gallery },

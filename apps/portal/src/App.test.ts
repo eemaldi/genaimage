@@ -119,7 +119,7 @@ it.each(['hidden', 'unfocusable'])(
     await user.keyboard('?');
     const help = screen.getByRole('dialog', { name: 'Keyboard shortcuts' });
     window.location.hash = '#/';
-    await screen.findByRole('heading', { name: 'Dashboard' });
+    await screen.findByRole('heading', { name: 'Assistant', level: 1 });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(help.contains(document.activeElement)).toBe(true);
     // jsdom does not apply the responsive navigation rule in this suite.
@@ -150,6 +150,7 @@ it('has no axe violations in the shell or shortcut help (contrast checked separa
 });
 
 it('opens and closes the lazy assistant by keyboard with focus return', async () => {
+  window.location.hash = '#/jobs';
   vi.spyOn(api, 'health').mockResolvedValue({
     self: 'ok',
     image_backend: 'ok',
@@ -175,6 +176,7 @@ it('opens and closes the lazy assistant by keyboard with focus return', async ()
 });
 
 it('persists the assistant dock side', async () => {
+  window.location.hash = '#/jobs';
   vi.spyOn(api, 'health').mockResolvedValue({
     self: 'ok',
     image_backend: 'ok',

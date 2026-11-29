@@ -8,6 +8,8 @@
     BindingFloat,
     supportsExactNumberWrites,
   } from '../../lib/api/client';
+  import { advancedSummary, showAdvanced } from '../../lib/ui/advanced';
+  import AdvancedToggle from '../../lib/ui/AdvancedToggle.svelte';
   import Button from '../../lib/ui/Button.svelte';
   import ProblemDetails, {
     type Problem,
@@ -107,7 +109,13 @@
   const imageEpochs = new SvelteMap<string, number>();
   let basic = $derived(parameterGroups(workflow, false));
   let advanced = $derived(parameterGroups(workflow, true));
-  let advancedOpen = $state(initiallyAdvanced);
+  let advancedCount = $derived(
+    advanced.reduce((total, [, items]) => total + items.length, 0),
+  );
+  let advancedOpen = $state(initiallyAdvanced || $showAdvanced);
+  $effect(() => {
+    if ($showAdvanced) advancedOpen = true;
+  });
   let preset = $state(restored.preset);
   let modified = $state(restored.modified);
   let showErrors = $state(false);
@@ -805,8 +813,15 @@
       </section>
     {/if}
     {#if advanced.length}
+      <AdvancedToggle />
       <details bind:open={advancedOpen}>
-        <summary>Advanced parameters</summary>
+        <summary
+          >{advancedSummary(
+            'Advanced parameters',
+            advancedCount,
+            $showAdvanced,
+          )}</summary
+        >
         {@render groups(advanced)}
       </details>
     {/if}

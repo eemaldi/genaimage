@@ -17,7 +17,7 @@ import NotFound from './routes/not-found/Page.svelte';
 
 describe('hash routing', () => {
   it('matches the default and exact paths with query state', () => {
-    expect(matchHash('').component).toBe(Dashboard);
+    expect(matchHash('').component).toBe(Assistant);
     expect(matchHash('#/workflows').component).toBe(Workflows);
     const route = matchHash('#/generate?workflow=example%20one&tag=a&tag=b');
     expect(route.component).toBe(Generate);
@@ -26,7 +26,8 @@ describe('hash routing', () => {
   });
 
   it.each([
-    ['#/', Dashboard],
+    ['#/', Assistant],
+    ['#/dashboard', Dashboard],
     ['#/generate', Generate],
     ['#/jobs', Jobs],
     ['#/gallery', Gallery],

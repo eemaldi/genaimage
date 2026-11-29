@@ -36,6 +36,8 @@
     savePendingBatch,
     type PendingBatch,
   } from './pending';
+  import { advancedSummary, showAdvanced } from '../../lib/ui/advanced';
+  import AdvancedToggle from '../../lib/ui/AdvancedToggle.svelte';
   import BatchPreview, { type Review } from './BatchPreview.svelte';
   import {
     expectedCount,
@@ -58,6 +60,7 @@
     reloadWorkflow: (problem: Problem) => void;
   } = $props();
   const uid = $props.id();
+  let advancedGroups = $derived(parameterGroups(workflow, true));
   const restored = untrack(() => restoreFormState(workflow, query));
   const recovered = untrack(() => {
     try {
@@ -668,10 +671,23 @@
         {/each}
       {/snippet}
       <h3>Shared values</h3>
-      {@render groups([
-        ...parameterGroups(workflow, false),
-        ...parameterGroups(workflow, true),
-      ])}
+      {@render groups(parameterGroups(workflow, false))}
+      {#if advancedGroups.length}
+        <AdvancedToggle />
+        <details open={$showAdvanced}>
+          <summary
+            >{advancedSummary(
+              'Advanced parameters',
+              advancedGroups.reduce(
+                (total, [, items]) => total + items.length,
+                0,
+              ),
+              $showAdvanced,
+            )}</summary
+          >
+          {@render groups(advancedGroups)}
+        </details>
+      {/if}
       <Button type="submit" variant="primary" disabled={working}
         >Preview batch</Button
       >

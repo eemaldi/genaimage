@@ -164,7 +164,7 @@ test('offers layouts by label and keeps advanced settings collapsed', async () =
     'Square 1:1',
   ]);
   expect(screen.queryByLabelText(/width/i)).toBeNull();
-  const details = screen.getByText('Advanced settings').closest('details')!;
+  const details = screen.getByText(/^Advanced settings/).closest('details')!;
   expect(details.open).toBe(false);
 });
 

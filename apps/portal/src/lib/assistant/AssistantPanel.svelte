@@ -51,6 +51,17 @@
   let announcement = $state('');
   let deleteOpen = $state(false);
   let pendingDelete = $state<Conversation>();
+  type Attachment = {
+    uploadId: string;
+    name: string;
+    previewUrl: string;
+  };
+  const maxAttachments = 8;
+  let attachments = $state.raw<Attachment[]>([]);
+  let attaching = $state(false);
+  let attachProblem = $state<Problem>();
+  let fileInput: HTMLInputElement;
+  const conversationKey = 'genaimage.assistant.conversation';
   let generation = 0;
   let streamController: AbortController | undefined;
   let lifecycle = new AbortController();
@@ -72,6 +83,7 @@
       );
   });
   onDestroy(() => {
+    for (const { previewUrl } of attachments) URL.revokeObjectURL(previewUrl);
     lifecycle.abort();
     streamController?.abort();
     generation++;
@@ -79,6 +91,14 @@
 
   async function initialise() {
     await Promise.all([checkAvailability(), loadConversations()]);
+    if (
+      presentation === 'full' &&
+      availability === 'available' &&
+      !conversations.length &&
+      !problem &&
+      !lifecycle.signal.aborted
+    )
+      await createConversation();
   }
 
   function asProblem(error: unknown, title: string): Problem {
@@ -128,8 +148,13 @@
         ? [...conversations, ...page.conversations]
         : page.conversations;
       nextCursor = page.next_cursor ?? undefined;
-      if (!selectedId && conversations[0])
-        await selectConversation(conversations[0].id);
+      if (!selectedId && conversations.length)
+        await selectConversation(
+          (
+            conversations.find(({ id }) => id === savedConversation()) ??
+            conversations[0]
+          ).id,
+        );
     } catch (error) {
       if (lifecycle.signal.aborted) return;
       problem = asProblem(error, 'Could not load conversations');
@@ -139,8 +164,76 @@
     }
   }
 
+  function savedConversation() {
+    try {
+      return localStorage.getItem(conversationKey) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function saveConversation(id: string) {
+    try {
+      localStorage.setItem(conversationKey, id);
+    } catch {
+      /* The selection then lasts only until the page closes. */
+    }
+  }
+
+  function clearAttachments() {
+    for (const { previewUrl } of attachments) URL.revokeObjectURL(previewUrl);
+    attachments = [];
+    attachProblem = undefined;
+  }
+
+  function removeAttachment(uploadId: string) {
+    const removed = attachments.find((item) => item.uploadId === uploadId);
+    if (removed) URL.revokeObjectURL(removed.previewUrl);
+    attachments = attachments.filter((item) => item.uploadId !== uploadId);
+  }
+
+  async function attachFiles(
+    event: Event & { currentTarget: HTMLInputElement },
+  ) {
+    const files = [...(event.currentTarget.files ?? [])];
+    event.currentTarget.value = '';
+    if (!files.length) return;
+    attaching = true;
+    attachProblem = undefined;
+    try {
+      for (const file of files) {
+        if (attachments.length >= maxAttachments) {
+          attachProblem = {
+            title: `Attach at most ${maxAttachments} images to one message`,
+          };
+          break;
+        }
+        try {
+          const upload = await api.upload(file, { signal: lifecycle.signal });
+          if (attachments.some(({ uploadId }) => uploadId === upload.upload_id))
+            continue;
+          attachments = [
+            ...attachments,
+            {
+              uploadId: upload.upload_id,
+              name: upload.original_filename || file.name,
+              previewUrl: URL.createObjectURL(file),
+            },
+          ];
+        } catch (error) {
+          if (lifecycle.signal.aborted) return;
+          attachProblem = asProblem(error, `Could not attach ${file.name}`);
+        }
+      }
+    } finally {
+      attaching = false;
+    }
+  }
+
   async function selectConversation(id: string) {
     if (id === selectedId && items.length) return;
+    if (id !== selectedId) clearAttachments();
+    saveConversation(id);
     generation++;
     streamController?.abort();
     streamController = undefined;
@@ -291,11 +384,13 @@
     if (sendDisabled || !selectedId) return;
     const conversationId = selectedId;
     const content = draft.trim();
+    const attached = attachments.map(({ uploadId }) => uploadId);
     const controller = new AbortController();
     const current = ++generation;
     streamController = controller;
     streamPending = true;
     draft = '';
+    clearAttachments();
     problem = undefined;
     streamNotice = '';
     const seq = items.reduce(
@@ -313,6 +408,7 @@
         seq: seq + 1,
         role: 'user',
         text: content,
+        attachmentCount: attached.length || undefined,
         status: 'complete',
       },
       {
@@ -333,7 +429,10 @@
     try {
       const stream = await api.sendAssistantMessage(
         conversationId,
-        { content: [{ text: content }] },
+        {
+          content: [{ text: content }],
+          ...(attached.length ? { attachments: attached } : {}),
+        },
         { signal: controller.signal },
       );
       for await (const frame of stream) {
@@ -721,6 +820,11 @@
                 <p class="message-role">
                   {item.role === 'user' ? 'You' : 'Assistant'}
                 </p>
+                {#if item.attachmentCount}<p class="message-state">
+                    {item.attachmentCount === 1
+                      ? '1 image attached'
+                      : `${item.attachmentCount} images attached`}
+                  </p>{/if}
                 {#if item.text}<Markdown
                     text={item.text}
                   />{:else if item.status === 'streaming'}<span
@@ -777,7 +881,48 @@
             streamPending}
           placeholder="Ask the assistant…"
         ></textarea>
+        {#if attachments.length}
+          <ul class="attachment-chips" aria-label="Attached images">
+            {#each attachments as attachment (attachment.uploadId)}
+              <li>
+                <img
+                  src={attachment.previewUrl}
+                  alt=""
+                  width="32"
+                  height="32"
+                />
+                <span>{attachment.name}</span>
+                <button
+                  type="button"
+                  class="ui-button"
+                  aria-label={`Remove ${attachment.name}`}
+                  onclick={() => removeAttachment(attachment.uploadId)}
+                  >Remove</button
+                >
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if attachProblem}<ProblemDetails problem={attachProblem} />{/if}
+        <input
+          bind:this={fileInput}
+          class="visually-hidden"
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          tabindex="-1"
+          aria-label="Choose images to attach"
+          onchange={attachFiles}
+        />
         <div class="composer-actions">
+          <Button
+            disabled={availability !== 'available' ||
+              !selectedId ||
+              streamPending ||
+              attaching}
+            onclick={() => fileInput.click()}
+            >{attaching ? 'Attaching…' : 'Attach image'}</Button
+          >
           {#if streamPending}<Button onclick={stop}>Stop</Button>{/if}
           <Button type="submit" variant="primary" disabled={sendDisabled}
             >Send</Button
@@ -948,6 +1093,28 @@
   }
   .composer label {
     font-weight: var(--weight-strong);
+  }
+  .attachment-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .attachment-chips li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+  }
+  .attachment-chips img {
+    inline-size: 2rem;
+    block-size: 2rem;
+    object-fit: cover;
+    border-radius: var(--radius-control);
   }
   .composer textarea {
     resize: vertical;
