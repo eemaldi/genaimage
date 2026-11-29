@@ -97,6 +97,7 @@ function previewOf(body: Parameters<typeof api.previewBatch>[0]): Preview {
       sweep_values,
       parameters: { ...body.parameters, ...sweep_values },
       effective_parameters: { ...body.parameters, ...sweep_values },
+      value_sources: {},
     })),
   };
 }

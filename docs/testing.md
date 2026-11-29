@@ -70,7 +70,23 @@ The current scripted scenarios cover:
   and is never replayed, and `cancel_run` on a queued run, a running run, a
   finished run and an unknown run; a chat-submitted run monitored to completion
   without `run_status`, and the resync scan (`events().invalidate()`) that finds
-  a queued run no event announced;
+  a queued run no event announced; the variation and changed-copy tools:
+  `submit_variations` (the preview lists every item, the seeds that run are
+  exactly the derived seeds shown, exact `u64`, `2.0` and `-0.0` values, the 16
+  item cap and each malformed sweep, one batch per confirmation ID and a replay
+  that still answers after the workflow changed, a partial batch as an error
+  naming every run written, `outcome_unknown` naming the batch, and a profile
+  changed after review as a 409) and `rerun_with_changes` (the exact diff, the
+  pins carried, refusal after the workflow or profile changed, a different
+  character link, no-op and unknown-parameter refusals, an image that must be
+  attached here while the source's own image is carried, one run per
+  confirmation ID, a failed copy as an error, and `derived_from` in the run,
+  its manifest and the key table), plus the chat-driven scenario "three
+  variations, approve one, then make it darker" (`submit_variations`,
+  `decide_output`, `rerun_with_changes` on the prompt) and the linked-batch
+  tests in `batch_links.rs` (profile and character recorded in every item run
+  and its manifest, a stale profile revision as a 409 with nothing written,
+  refused links writing nothing, unlinked batches unchanged);
 - the compact character tools (`assistant_characters.rs`): a fake-LLM
   conversation in which the user attaches a sketch and describes a character,
   the assistant proposes `create_character` with a spec (a compact card, a stale

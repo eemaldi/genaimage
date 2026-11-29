@@ -350,6 +350,52 @@ export function toolCopy(tool: string, args?: unknown): CardCopy {
       rejectNote:
         'Rejecting leaves the confirmation decided and does not cancel the run.',
     };
+  if (tool === 'submit_variations')
+    return {
+      ...shared,
+      busy: 'Submitting variations…',
+      eyebrow: 'Variations confirmation',
+      title: 'Create variations',
+      notDone: 'Not submitted.',
+      pending:
+        'Nothing has been submitted. Review every item and the shared values before confirming.',
+      confirm: 'Create variations',
+      replacement: 'Confirm replacement preview',
+      changed:
+        'The workflow or checkpoint profile changed. The replacement preview below has a fresh token and must be explicitly confirmed again. No variation has been submitted by this change.',
+      rejected: 'Rejected. No variation was submitted.',
+      expired: 'Expired. No variation was submitted.',
+      unknown:
+        'Outcome unknown — some of the variations may or may not have been submitted. Check Jobs before proposing them again; this is not shown as success.',
+      editTitle: 'Edit proposed variations',
+      rejectTitle: 'Reject proposed variations',
+      rejectConfirm: 'Reject variations',
+      rejectNote:
+        'Rejecting leaves the confirmation decided and does not submit any run.',
+    };
+  if (tool === 'rerun_with_changes')
+    return {
+      ...shared,
+      busy: 'Submitting the changed run…',
+      eyebrow: 'Run confirmation',
+      title: 'Run with changes',
+      notDone: 'Not submitted.',
+      pending:
+        'Nothing has been submitted. Review the changes against the source run and every effective value before confirming.',
+      confirm: 'Run with changes',
+      replacement: 'Confirm replacement preview',
+      changed:
+        'The workflow or checkpoint profile changed since the source run. The replacement preview below has a fresh token and must be explicitly confirmed again. No run has been submitted by this change.',
+      rejected: 'Rejected. The changed run was not submitted.',
+      expired: 'Expired. The changed run was not submitted.',
+      editTitle: 'Edit proposed changes',
+      rejectTitle: 'Reject proposed changes',
+      rejectConfirm: 'Reject changes',
+      rejectNote:
+        'Rejecting leaves the confirmation decided and does not submit a run.',
+      unknown:
+        'Outcome unknown — check Jobs / reconcile before asking for the change again. This is not shown as success.',
+    };
   return {
     ...shared,
     eyebrow: 'Run confirmation',
@@ -570,5 +616,153 @@ export function invocationOutcome(value: unknown): InvocationResult {
     inProgress: record?.in_progress === true,
     note: text(record?.note),
     pins: runPins(record),
+  };
+}
+
+/** A value as the user reads it: text as it is, numbers with their exact spelling. */
+const shown = (value: unknown) =>
+  typeof value === 'string' ? value : exact(value);
+
+export type VariationsPreview = {
+  parameter: string;
+  kind: string;
+  generated: boolean;
+  derivation?: string;
+  itemCount: string;
+  items: { index: string; differs: { parameter: string; value: string }[] }[];
+  shared: EffectiveValue[];
+};
+
+/** The per-item list of a `submit_variations` preview. */
+export function asVariationsPreview(
+  value: unknown,
+): VariationsPreview | undefined {
+  const record = asRecord(value);
+  const sweep = asRecord(record?.sweep);
+  const parameter = text(sweep?.parameter);
+  if (!record || !sweep || !parameter || !Array.isArray(record.items)) return;
+  return {
+    parameter,
+    kind: text(sweep.kind) ?? 'unknown',
+    generated: sweep.generated === true,
+    derivation: text(sweep.derivation),
+    itemCount: exact(record.item_count) ?? String(record.items.length),
+    items: record.items.flatMap((row) => {
+      const item = asRecord(row);
+      const differs = asRecord(item?.differs);
+      if (!item || !differs) return [];
+      return [
+        {
+          index: exact(item.index) ?? '?',
+          differs: Object.entries(differs).map(([name, value]) => ({
+            parameter: name,
+            value: shown(value) ?? '(none)',
+          })),
+        },
+      ];
+    }),
+    shared: Array.isArray(record.shared_values)
+      ? record.shared_values.flatMap((row): EffectiveValue[] => {
+          const item = asRecord(row);
+          const name = text(item?.parameter);
+          if (!item || !name) return [];
+          return [
+            {
+              parameter: name,
+              value: item.value,
+              source: text(item.source) ?? 'unknown',
+              profile: text(item.checkpoint_profile),
+            },
+          ];
+        })
+      : [],
+  };
+}
+
+export type VariationsResult = {
+  batchId?: string;
+  state?: string;
+  inProgress: boolean;
+  note?: string;
+  items: { index: string; runId?: string; status: string; error?: string }[];
+};
+
+/** What a `submit_variations` result says, without calling any run finished. */
+export function asVariationsResult(value: unknown): VariationsResult {
+  const record = asRecord(value);
+  return {
+    batchId: text(record?.batch_id),
+    state: text(record?.state),
+    inProgress: record?.in_progress === true,
+    note: text(record?.note),
+    items: Array.isArray(record?.items)
+      ? record.items.flatMap((row) => {
+          const item = asRecord(row);
+          if (!item) return [];
+          return [
+            {
+              index: exact(item.index) ?? '?',
+              runId: text(item.run_id),
+              status: text(item.status) ?? 'unknown',
+              error: text(item.error),
+            },
+          ];
+        })
+      : [],
+  };
+}
+
+export type RerunPreview = {
+  sourceRunId: string;
+  sourceStatus?: string;
+  diff: {
+    parameter: string;
+    before: string;
+    after: string;
+    source?: string;
+  }[];
+  characterChange?: { before: string; after: string };
+  carriedImages: { parameter: string; value: string }[];
+};
+
+/** The diff of a `rerun_with_changes` preview against its source run. */
+export function asRerunPreview(value: unknown): RerunPreview | undefined {
+  const record = asRecord(value);
+  const source = asRecord(record?.source_run);
+  const sourceRunId = text(source?.run_id);
+  if (!record || !sourceRunId || !Array.isArray(record.diff)) return;
+  const link = (shown: unknown) => {
+    const pin = asCharacterPin(shown);
+    return pin ? `${pin.id}, spec version ${pin.specVersion}` : '(none)';
+  };
+  const change = asRecord(record.character_change);
+  return {
+    sourceRunId,
+    sourceStatus: text(source?.status),
+    diff: record.diff.flatMap((row) => {
+      const item = asRecord(row);
+      const parameter = text(item?.parameter);
+      if (!item || !parameter) return [];
+      return [
+        {
+          parameter,
+          before: shown(item.before) ?? '(not set)',
+          after: shown(item.after) ?? '(not set)',
+          source: text(item.source),
+        },
+      ];
+    }),
+    characterChange: change
+      ? { before: link(change.before), after: link(change.after) }
+      : undefined,
+    carriedImages: Array.isArray(record.carried_image_inputs)
+      ? record.carried_image_inputs.flatMap((row) => {
+          const item = asRecord(row);
+          const parameter = text(item?.parameter);
+          return item && parameter
+            ? [{ parameter, value: shown(item.value) ?? '' }]
+            : [];
+        })
+      : [],
   };
 }

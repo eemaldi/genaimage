@@ -688,7 +688,7 @@ fn recorded_for(arguments: &VariationArguments, recorded: &BatchRequest) -> bool
                     .sweep
                     .seed_parameter
                     .as_ref()
-                    .is_none_or(|named| *named == seeds.parameter)
+                    .map_or(true, |named| *named == seeds.parameter)
         }
         (BatchSweep::Seeds(seeds), Ok(SweepKind::Count(count))) => seeds.values.len() == count,
         (BatchSweep::Grid(grid), Ok(SweepKind::Grid(parameter, values))) => {
@@ -749,7 +749,7 @@ mod tests {
         );
         assert_ne!(four, derive_seeds("confirmation-b", 4, full).unwrap());
         // Pinned, so the documented derivation cannot drift unnoticed.
-        let digest = Sha256::digest("genaimage.variations.seed.v1\0confirmation-a\00");
+        let digest = Sha256::digest(format!("{SEED_DOMAIN}\0{}\0{}", "confirmation-a", 0));
         assert_eq!(
             four[0],
             Value::from(u64::from_be_bytes(digest[..8].try_into().unwrap()))

@@ -2204,7 +2204,7 @@ async fn an_image_in_the_changes_must_be_attached_here_but_the_sources_own_image
         ))
         .await
         .unwrap();
-    assert_eq!(uploads, [stranger.clone()]);
+    assert_eq!(uploads, std::slice::from_ref(&stranger));
 
     let conversation = create_conversation(&client).await;
     for (label, image) in [("never attached", stranger.clone())] {
@@ -2246,7 +2246,6 @@ async fn an_image_in_the_changes_must_be_attached_here_but_the_sources_own_image
             &SendAssistantMessageRequest {
                 content: vec![AssistantChatContent::Text("use this one".into())],
                 attachments: vec![attached.clone()],
-                ..Default::default()
             },
         )
         .await
@@ -2257,4 +2256,148 @@ async fn an_image_in_the_changes_must_be_attached_here_but_the_sources_own_image
     assert_eq!(preview["diff"][0]["before"], chosen);
     assert_eq!(preview["diff"][0]["after"], attached);
     assert_eq!(preview["carried_image_inputs"], json!([]));
+}
+
+fn add_prompt_input(api: &ApiHarness) {
+    let dir = pack_dir(api);
+    let graph_path = dir.join("workflow.api.json");
+    let mut graph: Value = serde_json::from_slice(&fs::read(&graph_path).unwrap()).unwrap();
+    graph["3"]["inputs"]["prompt"] = json!("a lighthouse keeper");
+    fs::write(&graph_path, serde_json::to_vec(&graph).unwrap()).unwrap();
+    let manifest_path = dir.join("wf.genaimage.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["parameters"]["prompt"] = json!({
+        "node": "3", "input": "prompt", "kind": "string", "default": "a lighthouse keeper"
+    });
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+/// Sends one user message and pauses at the confirmation the scripted model asks for.
+async fn ask(
+    llm: &FakeLlmServer,
+    client: &Client,
+    conversation: &str,
+    user: &str,
+    tool: &str,
+    arguments: Value,
+) -> Paused {
+    llm.set_scripts([tool_script(user, tool, arguments), text_script("done")]);
+    let mut stream = client
+        .send_assistant_message(conversation, &message(user))
+        .await
+        .unwrap();
+    let required = pause(&mut stream).await;
+    Paused {
+        conversation: conversation.to_owned(),
+        confirmation_id: required.confirmation_id,
+        preview_token: required.preview_token,
+        preview: required.preview.expect("a preview"),
+    }
+}
+
+#[tokio::test]
+async fn chat_only_variations_then_approve_one_then_make_it_darker() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    add_prompt_input(&api);
+    let character = create_character(&api).await;
+    let link = json!({"id": character, "spec_version": 1});
+    let conversation = create_conversation(&client).await;
+
+    // "Give me three variations": the server generates the seeds the card shows.
+    let mut variations = variation_arguments(&api, json!({"count": 3}));
+    variations["character"] = link.clone();
+    let paused = ask(
+        &llm,
+        &client,
+        &conversation,
+        "give me three variations",
+        "submit_variations",
+        variations,
+    )
+    .await;
+    let shown: Vec<String> = paused.preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["differs"]["seed"].to_string())
+        .collect();
+    assert_eq!(shown.len(), 3);
+    let (ok, batch) = decide(&client, &paused).await;
+    assert!(ok, "{batch}");
+    assert_eq!(batch["in_progress"], false);
+    assert_eq!(submitted_seeds(&api), shown);
+    let runs = batch["items"].as_array().unwrap();
+    let last = runs[2]["run_id"].as_str().unwrap().to_owned();
+
+    // Only the newest prompt completes in the fake; the user approves its image.
+    api.fake.complete.store(true, Ordering::SeqCst);
+    wait_for_status(&api, &last, RunStatus::Completed).await;
+    let outputs: Value = api.get_json(&format!("/api/v1/outputs?run={last}")).await;
+    let output = outputs["outputs"][0]["id"]
+        .as_str()
+        .or_else(|| outputs["outputs"][0]["output_id"].as_str())
+        .expect("the completed run has an output")
+        .to_owned();
+    let approval = ask(
+        &llm,
+        &client,
+        &conversation,
+        "I like the last one",
+        "decide_output",
+        json!({"character_id": character, "output_id": output, "spec_version": 1, "decision": "approved"}),
+    )
+    .await;
+    let (ok, decided) = decide(&client, &approval).await;
+    assert!(ok, "{decided}");
+    assert_eq!(
+        api.fake.prompt_calls.load(Ordering::SeqCst),
+        3,
+        "an approval submits nothing"
+    );
+
+    // "Make it darker": the prompt of the approved run changes, nothing else does.
+    api.fake.complete.store(false, Ordering::SeqCst);
+    let darker = ask(
+        &llm,
+        &client,
+        &conversation,
+        "make it darker",
+        "rerun_with_changes",
+        json!({"run_id": last, "changes": {"prompt": "a lighthouse keeper, darker, moody night"}}),
+    )
+    .await;
+    let diff = darker.preview["diff"].as_array().unwrap();
+    assert_eq!(diff.len(), 1, "{diff:?}");
+    assert_eq!(diff[0]["parameter"], "prompt");
+    assert_eq!(diff[0]["before"], "a lighthouse keeper");
+    assert_eq!(diff[0]["after"], "a lighthouse keeper, darker, moody night");
+    assert_eq!(darker.preview["source_run"]["run_id"], last);
+    assert_eq!(darker.preview["character"]["id"], character);
+    assert_eq!(
+        api.fake.prompt_calls.load(Ordering::SeqCst),
+        3,
+        "nothing ran before the decision"
+    );
+    let (ok, rerun) = decide(&client, &darker).await;
+    assert!(ok, "{rerun}");
+    assert_eq!(rerun["derived_from"], last);
+
+    let new_run = api.core.get_run(rerun["run_id"].as_str().unwrap()).unwrap();
+    let source = api.core.get_run(&last).unwrap();
+    assert_eq!(new_run.derived_from.as_deref(), Some(last.as_str()));
+    assert_eq!(new_run.workflow_revision(), source.workflow_revision());
+    assert_eq!(new_run.character, source.character);
+    assert_eq!(new_run.batch_id, None);
+    let graph = api.fake.submitted_graph.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        graph["3"]["inputs"]["prompt"],
+        "a lighthouse keeper, darker, moody night"
+    );
+    assert_eq!(
+        graph["3"]["inputs"]["seed"].to_string(),
+        shown[2],
+        "the seed of the approved variation is kept"
+    );
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 4);
 }

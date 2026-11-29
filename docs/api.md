@@ -31,7 +31,10 @@ Rules that clients must keep, because the server enforces them:
   returns 409 (`urn:genaimage:problem:template-changed`). A render submits
   nothing and the run record keeps the final prompt only.
 - Use one idempotency key per reviewed request and retry with the same key.
-- Use `POST /runs/{id}/rerun` for an identical re-run.
+- Use `POST /runs/{id}/rerun` for an identical re-run. A run the assistant
+  created from another with changed values (`rerun_with_changes`) is an ordinary
+  run that records the source in `derived_from`; `rerun_of` is only for
+  verified identical re-runs.
 - Preview a batch, show its item count and confirm it before submitting; a
   batch is always pinned to a `workflow_revision` and states an explicit
   `max_items`. Never truncate a rejected sweep to fit.
