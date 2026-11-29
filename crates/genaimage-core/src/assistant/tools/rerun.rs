@@ -101,10 +101,21 @@ async fn explicit_values(
         },
     )
     .await?;
+    // A required parameter without a default has no baseline: it is always explicit.
+    let mut seeded = layered.overrides;
+    let mut explicit_only: Vec<String> = probe.keys().cloned().collect();
+    for (name, definition) in &workflow.manifest.parameters {
+        if definition.required && definition.default.is_none() && !seeded.contains_key(name) {
+            if let Some(value) = recorded.parameters.get(name) {
+                seeded.insert(name.clone(), value.clone());
+                explicit_only.push(name.clone());
+            }
+        }
+    }
     let mut baseline = workflow
-        .bind(recorded.preset.as_deref(), &layered.overrides)?
+        .bind(recorded.preset.as_deref(), &seeded)?
         .parameters;
-    for name in probe.keys() {
+    for name in &explicit_only {
         baseline.remove(name);
     }
     Ok(recorded

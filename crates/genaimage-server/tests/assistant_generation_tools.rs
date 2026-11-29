@@ -2541,12 +2541,14 @@ async fn a_carried_image_that_changed_or_vanished_refuses_the_copy_and_writes_no
 }
 
 #[tokio::test]
-async fn a_rerun_carries_a_required_checkpoint_that_has_no_workflow_default() {
+async fn a_rerun_carries_required_values_that_have_no_workflow_default() {
     let (api, _llm) = start().await;
     let manifest = pack_dir(&api).join("wf.genaimage.json");
     let text = fs::read_to_string(&manifest).unwrap();
-    let required = text.replace(", \"default\": \"b.safetensors\"", "");
-    assert_ne!(text, required, "the checkpoint default must have been removed");
+    let required = text
+        .replace(", \"default\": \"b.safetensors\"", "")
+        .replace(", \"default\": 9007199254740993", "");
+    assert_ne!(text, required, "the defaults must have been removed");
     fs::write(&manifest, required).unwrap();
     let source = submit_source(&api, None).await;
 
