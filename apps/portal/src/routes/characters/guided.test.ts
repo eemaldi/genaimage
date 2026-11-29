@@ -121,7 +121,7 @@ test('labels where each effective value came from', () => {
       workflow,
       '',
     ),
-  ).toBe('Checkpoint profile “SDXL base 1.0”');
+  ).toBe('Checkpoint profile “SDXL base 1.0” (sdxl-base)');
   expect(
     sourceLabel(
       { parameter: 'width', value: 832, source: 'preset' },

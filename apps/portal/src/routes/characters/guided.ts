@@ -100,10 +100,17 @@ export function promptVariables(
 
 export const tidyPrompt = (text: string) => text.replace(/ {2,}/g, ' ').trim();
 
+export type SourceContext = {
+  /** The real origin of a value the user did not type, such as a seed the browser drew. */
+  origin?: string;
+  profileRevision?: string | null;
+};
+
 export function sourceLabel(
   value: EffectiveValue,
   workflow: Workflow,
   preset: string,
+  { origin, profileRevision }: SourceContext = {},
 ) {
   switch (value.source) {
     case 'default':
@@ -112,14 +119,14 @@ export function sourceLabel(
       const profile = workflow.checkpoint_profiles?.find(
         ({ id }) => id === value.checkpoint_profile,
       );
-      return `Checkpoint profile “${profile?.label ?? value.checkpoint_profile ?? 'unknown'}”`;
+      return `Checkpoint profile “${profile?.label ?? value.checkpoint_profile ?? 'unknown'}” (${value.checkpoint_profile ?? 'unknown'}${profileRevision ? `, revision ${profileRevision}` : ''})`;
     }
     case 'preset': {
       const label = workflow.preset_info?.[preset]?.label ?? preset;
       return `Layout “${label}”`;
     }
     case 'user':
-      return 'Your choice';
+      return origin ?? 'Your choice';
   }
 }
 
@@ -164,7 +171,19 @@ export type VariationSource = {
   seedParameter: Parameter & { name: string };
   /** One line saying where the values came from. */
   origin: string;
+  /** Where each shared value came from, by parameter name. */
+  sources: Record<string, string>;
+  /** Said for a parameter that has no entry in `sources`. */
+  unrecordedSource: string;
+  /** What the seed column is: the browser draws every seed. */
+  seedSource: string;
+  layout?: string;
+  profile?: { id: string; label: string; revision: string };
+  /** A run records its effective values, not the layout or profile that set them. */
+  recordedOnly?: boolean;
 };
+
+export const seedSource = 'Drawn in your browser';
 
 export const seedParameterOf = (workflow: Workflow) => {
   const entry = Object.entries(workflow.parameters).find(
@@ -182,14 +201,35 @@ export function variationSourceFromReview(
   preset: string,
   effective: readonly EffectiveValue[],
   origin: string,
+  context: {
+    profileRevision?: string | null;
+    origins?: Readonly<Record<string, string>>;
+  } = {},
 ): VariationSource | undefined {
   const seedParameter = seedParameterOf(workflow);
   if (!seedParameter) return undefined;
   const parameters: Record<string, Scalar> = {};
-  for (const { parameter, source, value } of effective) {
+  const sources: Record<string, string> = {};
+  let profile: VariationSource['profile'];
+  for (const entry of effective) {
+    const { parameter, source, value } = entry;
     if (parameter === seedParameter.name) continue;
+    sources[parameter] = sourceLabel(entry, workflow, preset, {
+      origin: context.origins?.[parameter],
+      profileRevision: context.profileRevision,
+    });
     if (source === 'user' || source === 'checkpoint_profile')
       parameters[parameter] = value as Scalar;
+    if (source === 'checkpoint_profile' && entry.checkpoint_profile) {
+      const found = workflow.checkpoint_profiles?.find(
+        ({ id }) => id === entry.checkpoint_profile,
+      );
+      profile = {
+        id: entry.checkpoint_profile,
+        label: found?.label ?? entry.checkpoint_profile,
+        revision: context.profileRevision ?? 'unknown',
+      };
+    }
   }
   return {
     workflow: workflow.id,
@@ -198,6 +238,13 @@ export function variationSourceFromReview(
     parameters,
     seedParameter,
     origin,
+    sources,
+    unrecordedSource: 'Workflow default',
+    seedSource,
+    ...(preset
+      ? { layout: workflow.preset_info?.[preset]?.label?.trim() || preset }
+      : {}),
+    ...(profile ? { profile } : {}),
   };
 }
 
@@ -258,6 +305,15 @@ export function variationSourceFromRun(
       parameters,
       seedParameter,
       origin: `Run ${run.id}, workflow revision ${run.workflow_revision}`,
+      sources: Object.fromEntries(
+        Object.keys(parameters).map((name) => [
+          name,
+          `Recorded by run ${run.id}`,
+        ]),
+      ),
+      unrecordedSource: 'Workflow default (not recorded by the run)',
+      seedSource,
+      recordedOnly: true,
     },
   };
 }

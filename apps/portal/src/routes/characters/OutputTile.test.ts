@@ -25,6 +25,7 @@ const vary = vi.fn();
 const decisionsUrl = '/api/v1/characters/char-1/decisions';
 
 beforeEach(() => {
+  sessionStorage.clear();
   server.on('GET', decisionsUrl, { decisions: [], next_cursor: null });
   server.on('POST', decisionsUrl, (init) =>
     jsonResponse(
@@ -158,4 +159,32 @@ test('links to the run, offers the spec review and varies on request', async () 
   expect(
     await screen.findByRole('dialog', { name: 'Review against the spec' }),
   ).toBeTruthy();
+});
+
+test('a click retried after a reload reuses the key for the same decision', async () => {
+  const user = userEvent.setup();
+  let attempts = 0;
+  server.on('POST', decisionsUrl, (init) => {
+    if (++attempts === 1) throw new TypeError('down');
+    return jsonResponse(decisionFixture(JSON.parse(String(init.body))), 201);
+  });
+  const first = show();
+  await screen.findByText('Not decided');
+  await user.click(screen.getByRole('button', { name: 'Approve Variation 1' }));
+  await screen.findByText(/The outcome is unknown/);
+  first.unmount();
+  show();
+  await screen.findByText('Not decided');
+  await user.click(screen.getByRole('button', { name: 'Approve Variation 1' }));
+  await waitFor(() => expect(decided).toHaveBeenCalled());
+  const [one, two] = server.callsTo('POST', decisionsUrl);
+  expect(two.headers.get('Idempotency-Key')).toBe(
+    one.headers.get('Idempotency-Key'),
+  );
+  expect(two.body).toBe(one.body);
+});
+
+test('a batch output states that it is not linked to the character', async () => {
+  show({ unlinked: true });
+  expect(await screen.findByText(/not linked to the character/)).toBeTruthy();
 });

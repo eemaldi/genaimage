@@ -129,7 +129,7 @@ test('edits elements, colours and views as a structured form', async () => {
     elements: [
       specFixture().elements![0],
       {
-        id: 'other-1',
+        id: 'clothing-mud-boots',
         category: 'clothing',
         description: 'Mud boots',
         requirement: 'flexible',
@@ -253,4 +253,33 @@ test('compares two versions in the history', async () => {
   });
   expect(await within(history).findByText(/Changed · Summary/)).toBeTruthy();
   expect(within(history).getByText('Older pilot')).toBeTruthy();
+});
+
+test('a saved element keeps its ID while a new one follows its description', async () => {
+  const user = userEvent.setup();
+  show();
+  const saved = specFixture().elements![0];
+  const description = screen.getByLabelText('Element 1 description');
+  await user.type(description, ' with a torn sleeve');
+  expect(screen.getByText(saved.id)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Add an element' }));
+  await user.type(screen.getByLabelText('Element 3 description'), 'Mud boots');
+  expect(screen.getByText('other-mud-boots')).toBeTruthy();
+  await user.selectOptions(
+    screen.getByLabelText('Element 3 category'),
+    'clothing',
+  );
+  expect(screen.getByText('clothing-mud-boots')).toBeTruthy();
+});
+
+test('a hand-edited ID stops following the description', async () => {
+  const user = userEvent.setup();
+  show();
+  await user.click(screen.getByRole('button', { name: 'Add an element' }));
+  await user.type(screen.getByLabelText('Element 3 description'), 'Mud boots');
+  const id = screen.getByLabelText('Element 3 ID');
+  await user.clear(id);
+  await user.type(id, 'my-boots');
+  await user.type(screen.getByLabelText('Element 3 description'), ' again');
+  expect(screen.getByText('my-boots')).toBeTruthy();
 });

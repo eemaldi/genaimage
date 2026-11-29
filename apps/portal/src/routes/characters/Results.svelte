@@ -18,6 +18,8 @@
     runId?: string | null;
     status?: Status | null;
     error?: string | null;
+    /** Not linked to the character: the batch API carries no character link. */
+    unlinked?: boolean;
   };
 
   let {
@@ -35,6 +37,9 @@
   } = $props();
 
   const step = 12;
+  const pageLimit = 50;
+  const maxPages = 10;
+  const truncated = new SvelteSet<string>();
   const outputs = new SvelteMap<string, Output[]>();
   const problems = new SvelteMap<string, Problem>();
   const requested = new SvelteSet<string>();
@@ -54,15 +59,31 @@
     cancelled: 'Cancelled',
   };
 
+  /** Follows the cursor; past `maxPages` pages the cap is stated, never hidden. */
+  async function collect(run: string): Promise<Output[]> {
+    const all: Output[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const result = await api.listOutputs(
+        { run, limit: pageLimit, cursor },
+        { signal: controller.signal },
+      );
+      all.push(...result.outputs);
+      if (!result.next_cursor) return all;
+      cursor = result.next_cursor;
+    }
+    truncated.add(run);
+    return all;
+  }
+
   // Only a run the backend reports as completed can have outputs worth showing.
   $effect(() => {
     for (const entry of entries) {
       const run = entry.runId;
       if (!run || entry.status !== 'completed' || requested.has(run)) continue;
       requested.add(run);
-      api
-        .listOutputs({ run, limit: 50 }, { signal: controller.signal })
-        .then((page) => outputs.set(run, page.outputs))
+      collect(run)
+        .then((all) => outputs.set(run, all))
         .catch((failure: unknown) => {
           if (controller.signal.aborted) return;
           requested.delete(run);
@@ -80,6 +101,7 @@
         (output, index, all) => ({
           key: output.id,
           output,
+          unlinked: entry.unlinked,
           label:
             all.length > 1 ? `${entry.label}, image ${index + 1}` : entry.label,
         }),
@@ -108,6 +130,11 @@
           · Completed, but the server lists no outputs for this run.</span
         >
       {/if}
+      {#if entry.runId && truncated.has(entry.runId)}
+        <span class="error">
+          · Only the first {maxPages * pageLimit} outputs of this run are shown.</span
+        >
+      {/if}
       {#if entry.runId && problems.has(entry.runId)}<ProblemDetails
           problem={problems.get(entry.runId)!}
         />{/if}
@@ -127,6 +154,7 @@
           {characterId}
           {specVersion}
           {vary}
+          unlinked={tile.unlinked}
           decided={() => decided?.()}
         />
       </li>

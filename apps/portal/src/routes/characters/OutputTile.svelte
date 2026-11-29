@@ -23,6 +23,7 @@
     decision: known,
     decided,
     vary,
+    unlinked = false,
   }: {
     output: Output;
     label: string;
@@ -33,6 +34,8 @@
     decision?: Decision;
     decided?: (decision: Decision) => void;
     vary?: (output: Output) => void;
+    /** The output comes from a batch, which carries no character link. */
+    unlinked?: boolean;
   } = $props();
 
   const keys = createKeys(`${characterId}:decision:${output.id}`);
@@ -145,6 +148,13 @@
         >Vary this</Button
       >{/if}
   </div>
+  {#if unlinked}
+    <p class="note">
+      This variation is not linked to the character. Your decision is recorded
+      against the current spec version ({specVersion}), which may not be the
+      version it was prompted from.
+    </p>
+  {/if}
   <p class="visually-hidden" role="status">{status}</p>
   {#if unsure}<p role="status">
       The outcome is unknown. Press the same button again to retry with the same
@@ -191,6 +201,11 @@
   }
   .state[data-state='rejected'] {
     color: var(--danger);
+  }
+  .note {
+    margin: 0;
+    font-size: var(--text-small);
+    color: var(--muted);
   }
   .buttons {
     display: flex;

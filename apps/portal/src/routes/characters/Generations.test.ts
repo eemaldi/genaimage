@@ -114,3 +114,74 @@ test('a batch loads outputs only for runs that completed', async () => {
     server.callsTo('GET', '/api/v1/outputs').map((call) => call.url),
   ).toEqual(['/api/v1/outputs?run=run-a&limit=50']);
 });
+
+test('an unknown submission stops polling and says it needs attention', async () => {
+  server.on('GET', '/api/v1/runs/run-1', () =>
+    jsonResponse(run('unknown_submission')),
+  );
+  show({ kind: 'run', id: 'run-1' });
+  await advance(10);
+  expect(
+    await screen.findByText(/outcome is unknown, so checking has stopped/),
+  ).toBeTruthy();
+  await advance(30_000);
+  expect(server.callsTo('GET', '/api/v1/runs/run-1')).toHaveLength(1);
+  await vi.waitFor(() => screen.getByRole('button', { name: 'Check again' }));
+});
+
+test('offers to check again once polling has given up', async () => {
+  let fail = true;
+  server.on('GET', '/api/v1/runs/run-1', () =>
+    fail
+      ? jsonResponse({ type: 'about:blank', title: 'Down', status: 503 }, 503)
+      : jsonResponse(run('queued')),
+  );
+  show({ kind: 'run', id: 'run-1' });
+  await advance(60_000);
+  const button = await screen.findByRole('button', { name: 'Check again' });
+  fail = false;
+  button.click();
+  await advance(10);
+  expect(await screen.findByText(/Queued/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+});
+
+test('batch outputs say they are not linked to the character', async () => {
+  server.on('GET', '/api/v1/batches/batch-1', () =>
+    jsonResponse(
+      batch({
+        id: 'batch-1',
+        state: 'submitted',
+        items: [
+          item(0, {
+            submission: 'submitted',
+            run_id: 'run-a',
+            run_status: 'completed',
+          }),
+        ],
+      }),
+    ),
+  );
+  server.on('GET', '/api/v1/outputs', { outputs: [outputFixture('run-a:0')] });
+  show({ kind: 'batch', id: 'batch-1' });
+  expect(
+    await screen.findByText(/This variation is not linked to the character/),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(/against the current spec version \(2\)/),
+  ).toBeTruthy();
+});
+
+test('follows the outputs cursor beyond the first page', async () => {
+  server.on('GET', '/api/v1/runs/run-1', () => jsonResponse(run('completed')));
+  const calls = server.calls;
+  server.on('GET', '/api/v1/outputs', () =>
+    jsonResponse(
+      calls.filter((call) => call.url.includes('cursor=c2')).length
+        ? { outputs: [outputFixture('run-1:1')] }
+        : { outputs: [outputFixture('run-1:0')], next_cursor: 'c2' },
+    ),
+  );
+  show({ kind: 'run', id: 'run-1' });
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(2));
+});

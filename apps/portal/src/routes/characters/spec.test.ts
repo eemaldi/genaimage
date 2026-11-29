@@ -64,8 +64,8 @@ test('diffs by element ID and colour name, not position', () => {
   );
   expect(changes).toEqual([
     'summary:changed:Summary',
-    'element:changed:cloak',
-    'element:added:boots',
+    'element:changed:Crimson hooded cloak (cloak)',
+    'element:added:Mud boots (boots)',
     'palette:added:bone',
     'palette:removed:crimson',
     'views:changed:Views',

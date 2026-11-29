@@ -216,8 +216,19 @@ test('reviews every value with its source, then submits the pinned request once'
   const rows = within(review)
     .getAllByRole('row')
     .map((row) => row.textContent);
-  expect(rows).toContain('cfg7.0Checkpoint profile “SDXL base 1.0”');
-  expect(rows).toContain('seed18446744073709551615Your choice');
+  expect(rows).toContain(
+    'cfg7.0Checkpoint profile “SDXL base 1.0” (sdxl-base, revision sha256:p1)',
+  );
+  expect(rows).toContain('seed18446744073709551615Drawn in your browser');
+  expect(
+    rows.some(
+      (row) =>
+        row?.startsWith('prompt') &&
+        row.endsWith(
+          'Built from spec version 3 with the “Painterly concept art” template',
+        ),
+    ),
+  ).toBe(true);
   expect(rows).toContain('width832Layout “Portrait 2:3”');
   expect(rows).toContain('negative_promptphotographWorkflow default');
   expect(within(review).getByText(/filename_prefix: node 9/)).toBeTruthy();
@@ -300,7 +311,7 @@ test('keeps the key and body after an unknown outcome and retries identically', 
     await screen.findByRole('button', { name: 'Generate one image' }),
   );
   await user.click(
-    await screen.findByRole('button', { name: 'Retry with the same key' }),
+    await screen.findByRole('button', { name: 'Retry the same request' }),
   );
   await waitFor(() => expect(onRun).toHaveBeenCalledTimes(1));
   const [first, second] = server.callsTo('POST', '/api/v1/runs');
@@ -327,7 +338,7 @@ test('a reload offers the unsettled request again with the same key', async () =
   await user.click(
     await screen.findByRole('button', { name: 'Generate one image' }),
   );
-  await screen.findByRole('button', { name: 'Retry with the same key' });
+  await screen.findByRole('button', { name: 'Retry the same request' });
   const [sent] = server.callsTo('POST', '/api/v1/runs');
   first.unmount();
   server.on(
@@ -502,4 +513,92 @@ test('image inputs come only from a reference or an upload that the user chooses
   );
   expect(validate.body).toContain(`"sketch":"${sketch}"`);
   expect(validate.body).not.toContain('preset');
+});
+
+async function reviewOnce(user: ReturnType<typeof userEvent.setup>) {
+  await loaded();
+  await user.selectOptions(
+    screen.getByLabelText('Checkpoint'),
+    'sd_xl_base_1.0.safetensors',
+  );
+  await user.click(
+    screen.getByRole('button', { name: 'Review what will be submitted' }),
+  );
+  return screen.findByRole('region', { name: 'Review before submitting' });
+}
+
+test('an edited prompt is labelled as the user’s choice', async () => {
+  const user = userEvent.setup();
+  show();
+  await loaded();
+  await waitFor(() =>
+    expect((screen.getByLabelText('Prompt') as HTMLTextAreaElement).value).toBe(
+      'Painterly study of a river pilot. Crimson hooded cloak.',
+    ),
+  );
+  await user.type(screen.getByLabelText('Prompt'), ' In rain.');
+  const review = await reviewOnce(user);
+  const rows = within(review)
+    .getAllByRole('row')
+    .map((row) => row.textContent);
+  expect(
+    rows.some(
+      (row) => row?.startsWith('prompt') && row.endsWith('Your choice'),
+    ),
+  ).toBe(true);
+});
+
+test('an unsettled submission blocks review and sending until it is retried or discarded', async () => {
+  const user = userEvent.setup();
+  server.on('POST', '/api/v1/runs', () => {
+    throw new TypeError('network down');
+  });
+  show();
+  const review = await reviewOnce(user);
+  await user.click(
+    within(review).getByRole('button', { name: 'Generate one image' }),
+  );
+  await screen.findByRole('button', { name: 'Retry the same request' });
+  const disabled = (name: string | RegExp) =>
+    (screen.getByRole('button', { name }) as HTMLButtonElement).disabled;
+  expect(disabled('Review what will be submitted')).toBe(true);
+  expect(disabled('Generate one image')).toBe(true);
+  expect(sessionStorage.length).toBe(1);
+  await user.click(screen.getByRole('button', { name: 'Discard it' }));
+  expect(sessionStorage.length).toBe(0);
+  expect(disabled('Review what will be submitted')).toBe(false);
+});
+
+test('a 5xx answer keeps the unsettled slot', async () => {
+  const user = userEvent.setup();
+  server.on('POST', '/api/v1/runs', () =>
+    problemResponseBody({ type: 'about:blank', title: 'Down', status: 503 }),
+  );
+  show();
+  const review = await reviewOnce(user);
+  await user.click(
+    within(review).getByRole('button', { name: 'Generate one image' }),
+  );
+  await screen.findByRole('button', { name: 'Retry the same request' });
+  expect(sessionStorage.length).toBe(1);
+});
+
+test('variations from a review keep each value’s source and the profile revision', async () => {
+  const user = userEvent.setup();
+  show();
+  const review = await reviewOnce(user);
+  await user.click(
+    within(review).getByRole('button', { name: 'Make variations of this' }),
+  );
+  const source = onVariations.mock.calls[0][0];
+  expect(source.sources.cfg).toBe(
+    'Checkpoint profile “SDXL base 1.0” (sdxl-base, revision sha256:p1)',
+  );
+  expect(source.sources.width).toBe('Layout “Portrait 2:3”');
+  expect(source.layout).toBe('Portrait 2:3');
+  expect(source.profile).toEqual({
+    id: 'sdxl-base',
+    label: 'SDXL base 1.0',
+    revision: 'sha256:p1',
+  });
 });

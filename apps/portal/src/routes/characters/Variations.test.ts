@@ -38,6 +38,14 @@ const source = (): VariationSource => ({
   parameters: { prompt: 'A pilot', cfg: new BindingFloat(7) },
   seedParameter: { ...workflowFixture().parameters.seed, name: 'seed' },
   origin: 'Reviewed request',
+  sources: {
+    prompt: 'Built from spec version 3 with the “Concept art” template',
+    cfg: 'Your choice',
+    width: 'Layout “Portrait 2:3”',
+  },
+  unrecordedSource: 'Workflow default',
+  seedSource: 'Drawn in your browser',
+  layout: 'Portrait 2:3',
 });
 const onBatch = vi.fn();
 
@@ -161,7 +169,7 @@ test('an unknown outcome retries the identical batch with the same key', async (
     await screen.findByRole('button', { name: 'Create 3 variations' }),
   );
   await user.click(
-    await screen.findByRole('button', { name: 'Retry with the same key' }),
+    await screen.findByRole('button', { name: 'Retry the same request' }),
   );
   await waitFor(() => expect(onBatch).toHaveBeenCalled());
   const [first, second] = server.callsTo('POST', '/api/v1/batches');
@@ -183,7 +191,7 @@ test('offers a batch that was sent before a reload', async () => {
   savePending('char-1', 'batch', { key: 'saved-key', body });
   show();
   await user.click(
-    await screen.findByRole('button', { name: 'Retry the same batch' }),
+    await screen.findByRole('button', { name: 'Retry the same request' }),
   );
   await waitFor(() => expect(onBatch).toHaveBeenCalled());
   const [sent] = server.callsTo('POST', '/api/v1/batches');
@@ -201,4 +209,89 @@ test('refuses a number outside the allowed range without calling the server', as
     await screen.findByText('Enter a whole number from 2 to 24.'),
   ).toBeTruthy();
   expect(server.callsTo('POST', '/api/v1/batches/preview')).toHaveLength(0);
+});
+
+test('shows a source for every value, the layout and each inherited input', async () => {
+  const user = userEvent.setup();
+  server.on('POST', '/api/v1/batches/preview', (init) => {
+    const text = previewFor(String(init.body)).replace(
+      '"inherited_inputs":[]',
+      '"inherited_inputs":[{"parameter":"filename_prefix","node":"9","input":"filename_prefix","source":{"kind":"literal","json":"\\"art\\""}}]',
+    );
+    return new Response(text, {
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+  show();
+  await preview(user);
+  const shared = await screen.findByRole('table', {
+    name: 'Shared by every item',
+  });
+  const rows = within(shared)
+    .getAllByRole('row')
+    .map((row) => row.textContent);
+  expect(rows).toContain('cfg7.0Your choice');
+  expect(rows).toContain('width832Layout “Portrait 2:3”');
+  expect(
+    rows.some((row) =>
+      row?.endsWith(
+        'Built from spec version 3 with the “Concept art” template',
+      ),
+    ),
+  ).toBe(true);
+  expect(screen.getByText('Portrait 2:3')).toBeTruthy();
+  expect(
+    screen.getByText(/filename_prefix: node 9 input filename_prefix/),
+  ).toBeTruthy();
+  expect(screen.getAllByText('Drawn in your browser').length).toBeGreaterThan(
+    0,
+  );
+});
+
+test('a run source says the values are shown as recorded', async () => {
+  const user = userEvent.setup();
+  show({
+    source: {
+      ...source(),
+      recordedOnly: true,
+      sources: {
+        prompt: 'Recorded by run run-1',
+        cfg: 'Recorded by run run-1',
+      },
+    },
+  });
+  await preview(user);
+  await screen.findByRole('table', { name: 'Shared by every item' });
+  expect(
+    screen.getByText(/do not record the layout or checkpoint profile/),
+  ).toBeTruthy();
+  expect(screen.getAllByText('Recorded by run run-1').length).toBe(2);
+});
+
+test('an unsettled batch blocks the preview until it is discarded', async () => {
+  const user = userEvent.setup();
+  savePending('char-1', 'batch', {
+    key: 'saved-key',
+    body: {
+      workflow: 'character-portrait',
+      parameters: {},
+      max_items: 2,
+    } as never,
+  });
+  show();
+  expect(
+    (
+      screen.getByRole('button', {
+        name: 'Preview every item',
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  await user.click(screen.getByRole('button', { name: 'Discard it' }));
+  expect(
+    (
+      screen.getByRole('button', {
+        name: 'Preview every item',
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
 });

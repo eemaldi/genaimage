@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     api,
     ApiProblemError,
@@ -14,6 +14,7 @@
     type Problem,
   } from '../../lib/ui/ProblemDetails.svelte';
   import { buildBatchBody, drawSeeds, type VariationSource } from './guided';
+  import InheritedList from './InheritedList.svelte';
   import { clearPending, loadPending, savePending } from './storage';
   import { isDefinitive, toProblem } from './problem';
 
@@ -33,7 +34,8 @@
     onBatch,
   }: {
     characterId: string;
-    source: VariationSource;
+    /** Absent when only an unsettled batch from an earlier visit needs attention. */
+    source?: VariationSource;
     onBatch: (batch: Batch) => void;
   } = $props();
 
@@ -48,13 +50,22 @@
   let previewing = $state(false);
   let creating = $state(false);
   let problem = $state<Problem>();
-  let unsure = $state(false);
   let status = $state('');
   let heading = $state<HTMLElement>();
-  let restored = $state.raw<{ key: string; body: SubmitBatchRequest }>();
+  // An unsettled batch: nothing else may be previewed or sent until it is retried or discarded.
+  let restored = $state.raw<
+    { key: string; body: SubmitBatchRequest } | undefined
+  >(
+    loadPending<SubmitBatchRequest>(
+      untrack(() => characterId),
+      'batch',
+    ),
+  );
 
   let current = $derived(
-    reviewed?.source === source && reviewed.preview.item_count === count
+    !!source &&
+      reviewed?.source === source &&
+      reviewed.preview.item_count === count
       ? reviewed
       : undefined,
   );
@@ -62,13 +73,12 @@
     typeof value === 'string' ? value : formatExactJson(value, 0);
 
   onMount(() => {
-    restored = loadPending<SubmitBatchRequest>(characterId, 'batch');
     void tick().then(() => heading?.focus());
   });
 
   async function preview(event: SubmitEvent) {
     event.preventDefault();
-    if (previewing || countError) return;
+    if (!source || previewing || creating || restored || countError) return;
     problem = undefined;
     status = '';
     reviewed = undefined;
@@ -83,6 +93,7 @@
     try {
       const seeds = drawSeeds(source.seedParameter, count);
       const body = buildBatchBody(source, seeds);
+      const sent = source;
       const result = await api.previewBatch(body);
       if (
         result.workflow_revision !== source.workflowRevision ||
@@ -96,7 +107,7 @@
         return;
       }
       reviewed = {
-        source,
+        source: sent,
         body,
         key: crypto.randomUUID(),
         preview: result,
@@ -110,9 +121,11 @@
   }
 
   async function send(body: SubmitBatchRequest, key: string) {
+    // Never overwrite an unsettled slot with a different request.
+    if (restored && restored.key !== key) return;
     creating = true;
     problem = undefined;
-    unsure = false;
+    restored = { key, body };
     savePending(characterId, 'batch', { key, body });
     try {
       const batch = await api.createBatch(body, key);
@@ -125,7 +138,7 @@
       if (isDefinitive(failure)) {
         clearPending(characterId, 'batch');
         restored = undefined;
-      } else unsure = true;
+      }
       problem =
         failure instanceof ApiProblemError &&
         failure.type === 'urn:genaimage:problem:workflow-changed'
@@ -142,9 +155,14 @@
 
   function create() {
     const active = current;
-    if (active && !active.created && !creating)
+    if (active && !active.created && !creating && !restored)
       void send(active.body, active.key);
   }
+
+  const sourceOf = (from: VariationSource, name: string) =>
+    name === from.seedParameter.name
+      ? from.seedSource
+      : (from.sources[name] ?? from.unrecordedSource);
 
   const shared = $derived.by(() => {
     const items = current?.preview.items ?? [];
@@ -164,114 +182,153 @@
   });
 </script>
 
-<section aria-labelledby="variations-heading">
-  <h2 id="variations-heading" tabindex="-1" bind:this={heading}>
-    Make variations
-  </h2>
-  <p>
-    Each variation runs the same pinned workflow revision <code
-      >{source.workflowRevision}</code
-    >
-    with a different seed. Origin: {source.origin}. Variations are not linked to
-    the character automatically, because batches carry no character link; you
-    judge them against the current spec version below.
-  </p>
-  {#if restored}
-    <section class="notice" aria-labelledby="restored-batch">
-      <h3 id="restored-batch">An earlier batch did not finish</h3>
+{#if source || restored}
+  <section aria-labelledby="variations-heading">
+    <h2 id="variations-heading" tabindex="-1" bind:this={heading}>
+      Make variations
+    </h2>
+    {#if source}
       <p>
-        A batch of {restored.body.max_items} items was sent but its outcome is unknown.
-        Retrying sends the same request with the same Idempotency-Key.
-      </p>
-      <Button
-        onclick={() => send(restored!.body, restored!.key)}
-        disabled={creating}>Retry the same batch</Button
-      >
-      <Button
-        onclick={() => {
-          clearPending(characterId, 'batch');
-          restored = undefined;
-        }}>Discard it</Button
-      >
-    </section>
-  {/if}
-  <form onsubmit={preview}>
-    <Field
-      label="Number of variations"
-      error={countError}
-      hint="Seeds are chosen in your browser and shown in the preview."
-    >
-      {#snippet children(attrs)}
-        <input
-          {...attrs}
-          class="ui-control"
-          type="text"
-          inputmode="numeric"
-          bind:value={countText}
-        />
-      {/snippet}
-    </Field>
-    <Button type="submit" disabled={previewing}
-      >{previewing ? 'Previewing…' : 'Preview every item'}</Button
-    >
-  </form>
-  <p role="status">{status}</p>
-  {#if problem}<ProblemDetails {problem} />{/if}
-  {#if current}
-    <h3>Preview of {current.preview.item_count} items</h3>
-    <h4>Shared by every item</h4>
-    <dl class="shared">
-      {#each shared.rows as name (name)}
-        <dt>{name}</dt>
-        <dd>{text(current.preview.items[0].effective_parameters[name])}</dd>
-      {/each}
-    </dl>
-    {#if current.preview.inherited_inputs?.length}
-      <p>
-        {current.preview.inherited_inputs.length} workflow inputs are inherited unchanged
-        by every item.
+        Each variation runs the same pinned workflow revision <code
+          >{source.workflowRevision}</code
+        >
+        with a different seed. Origin: {source.origin}. Variations are not
+        linked to the character automatically, because batches carry no
+        character link; you judge them against the current spec version below.
       </p>
     {/if}
-    <table>
-      <caption>Values that differ between items</caption>
-      <thead>
-        <tr
-          ><th scope="col">Item</th>{#each shared.differing as name (name)}<th
-              scope="col">{name}</th
-            >{/each}</tr
+    {#if restored}
+      <section class="notice" aria-labelledby="restored-batch">
+        <h3 id="restored-batch">
+          {creating ? 'Creating the batch' : 'A batch did not finish'}
+        </h3>
+        <p>
+          A batch of {restored.body.max_items} items
+          {creating ? 'is being sent' : 'was sent but its outcome is unknown'}.
+          Until it is settled, nothing else can be previewed or sent. Retrying
+          sends the same request with the same Idempotency-Key.
+        </p>
+        <div class="actions">
+          <Button
+            onclick={() => send(restored!.body, restored!.key)}
+            disabled={creating}>Retry the same request</Button
+          >
+          <Button
+            disabled={creating}
+            onclick={() => {
+              clearPending(characterId, 'batch');
+              restored = undefined;
+            }}>Discard it</Button
+          >
+        </div>
+      </section>
+    {/if}
+    {#if source}
+      <form onsubmit={preview}>
+        <Field
+          label="Number of variations"
+          error={countError}
+          hint="Seeds are chosen in your browser and shown in the preview."
         >
-      </thead>
-      <tbody>
-        {#each current.preview.items as item (item.index)}
-          <tr>
-            <th scope="row">{item.index + 1}</th>
-            {#each shared.differing as name (name)}<td class="value"
-                >{text(item.effective_parameters[name])}</td
-              >{/each}
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-    <p>
-      Batches take no checkpoint profile, so any profile values are sent as
-      explicit values and shown above.
-    </p>
-    <Button
-      variant="primary"
-      onclick={create}
-      disabled={creating || !!current.created}
-      >{current.created
-        ? 'Created'
-        : unsure
-          ? 'Retry with the same key'
-          : `Create ${current.preview.item_count} variations`}</Button
-    >
-    {#if unsure}<p role="status">
-        The outcome is unknown. Retrying re-sends the identical request with the
-        same Idempotency-Key.
-      </p>{/if}
-  {/if}
-</section>
+          {#snippet children(attrs)}
+            <input
+              {...attrs}
+              class="ui-control"
+              type="text"
+              inputmode="numeric"
+              bind:value={countText}
+            />
+          {/snippet}
+        </Field>
+        <Button type="submit" disabled={previewing || creating || !!restored}
+          >{previewing ? 'Previewing…' : 'Preview every item'}</Button
+        >
+      </form>
+    {/if}
+    <p role="status">{status}</p>
+    {#if problem}<ProblemDetails {problem} />{/if}
+    {#if current}
+      <h3>Preview of {current.preview.item_count} items</h3>
+      <dl class="facts">
+        <dt>Workflow</dt>
+        <dd>
+          <code>{current.source.workflow}</code>, revision
+          <code>{current.source.workflowRevision}</code>
+        </dd>
+        <dt>Layout</dt>
+        <dd>{current.source.layout ?? 'None'}</dd>
+        {#if current.source.profile}
+          <dt>Checkpoint profile</dt>
+          <dd>
+            {current.source.profile.label} ({current.source.profile.id}),
+            revision
+            {current.source.profile.revision}. Batches take no profile, so its
+            values are sent as explicit values.
+          </dd>
+        {/if}
+      </dl>
+      {#if current.source.recordedOnly}
+        <p>
+          Runs do not record the layout or checkpoint profile that set their
+          values, so the values are shown as the run recorded them.
+        </p>
+      {/if}
+      <table>
+        <caption>Shared by every item</caption>
+        <thead>
+          <tr
+            ><th scope="col">Parameter</th><th scope="col">Value</th><th
+              scope="col">Source</th
+            ></tr
+          >
+        </thead>
+        <tbody>
+          {#each shared.rows as name (name)}
+            <tr>
+              <th scope="row">{name}</th>
+              <td class="value"
+                >{text(current.preview.items[0].effective_parameters[name])}</td
+              >
+              <td>{sourceOf(current.source, name)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <InheritedList items={current.preview.inherited_inputs ?? []} />
+      <table>
+        <caption>Values that differ between items</caption>
+        <thead>
+          <tr
+            ><th scope="col">Item</th>{#each shared.differing as name (name)}<th
+                scope="col"
+                >{name}<br /><small>{sourceOf(current.source, name)}</small></th
+              >{/each}</tr
+          >
+        </thead>
+        <tbody>
+          {#each current.preview.items as item (item.index)}
+            <tr>
+              <th scope="row">{item.index + 1}</th>
+              {#each shared.differing as name (name)}<td class="value"
+                  >{text(item.effective_parameters[name])}</td
+                >{/each}
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <div class="actions">
+        <Button
+          variant="primary"
+          onclick={create}
+          disabled={creating || !!restored || !!current.created}
+          >{current.created
+            ? 'Created'
+            : `Create ${current.preview.item_count} variations`}</Button
+        >
+      </div>
+    {/if}
+  </section>
+{/if}
 
 <style>
   section {
@@ -287,16 +344,22 @@
     align-items: end;
     flex-wrap: wrap;
   }
-  .shared {
+  .facts {
     display: grid;
     grid-template-columns: max-content 1fr;
     gap: var(--space-1) var(--space-3);
-    font-family: var(--font-code);
   }
-  .shared dd {
+  .facts dd {
     margin: 0;
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
+  }
+  .notice {
+    margin-block: var(--space-3);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    margin-block-start: var(--space-3);
   }
   table {
     border-collapse: collapse;
@@ -310,5 +373,7 @@
   }
   .value {
     font-family: var(--font-code);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 </style>

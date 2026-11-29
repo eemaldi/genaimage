@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import {
     api,
@@ -34,6 +34,7 @@
     layoutOptions,
     matchingProfiles,
     promptVariables,
+    seedSource,
     sourceLabel,
     tidyPrompt,
     variationSourceFromReview,
@@ -42,6 +43,7 @@
     type VariationSource,
     type WorkflowSummary,
   } from './guided';
+  import InheritedList from './InheritedList.svelte';
   import { clearPending, loadPending, savePending } from './storage';
   import { toProblem, isDefinitive } from './problem';
   import { viewLabel, type View } from './spec';
@@ -59,6 +61,8 @@
     ignored: string[];
     preset: string;
     workflow: Workflow;
+    /** Values the browser drew or built, by their real origin, until the user edits them. */
+    origins: Record<string, string>;
     accepted?: string;
   };
 
@@ -105,10 +109,18 @@
   let reviewProblem = $state<Problem>();
   let submitting = $state(false);
   let submitProblem = $state<Problem>();
-  let unsure = $state(false);
   let status = $state('');
   let reviewHeading = $state<HTMLElement>();
-  let restored = $state.raw<{ key: string; body: SubmitRunRequest }>();
+  // An unsettled submission: nothing else may be sent until it is retried or discarded.
+  let restored = $state.raw<
+    { key: string; body: SubmitRunRequest } | undefined
+  >(
+    loadPending<SubmitRunRequest>(
+      untrack(() => characterId),
+      'run',
+    ),
+  );
+  let builtOrigin = $state('');
   let uploadMessage = $state('');
 
   let layouts = $derived(workflow ? layoutOptions(workflow) : []);
@@ -167,10 +179,6 @@
     return value === undefined ? '' : formatExactJson(value, 0);
   }
 
-  onMount(() => {
-    restored = loadPending<SubmitRunRequest>(characterId, 'run');
-  });
-
   $effect(() => {
     const id = workflowId;
     if (!id) return;
@@ -216,7 +224,8 @@
       });
       if (mine !== renderRun) return;
       prompt = lastBuilt = tidyPrompt(result.text);
-      promptNote = `Built from spec version ${specVersion.version} with the “${template.title}” template.`;
+      builtOrigin = `Built from spec version ${specVersion.version} with the “${template.title}” template`;
+      promptNote = `${builtOrigin}.`;
     } catch (failure) {
       if (mine === renderRun)
         promptProblem = toProblem(failure, 'Could not build the prompt');
@@ -234,8 +243,10 @@
   function collect(): {
     parameters: Record<string, Scalar>;
     found: Record<string, string>;
+    origins: Record<string, string>;
   } {
     const found: Record<string, string> = {};
+    const origins: Record<string, string> = {};
     const parameters: Record<string, Scalar> = {};
     const wf = workflow!;
     if (wf.checkpoint_parameter) {
@@ -243,8 +254,10 @@
       else found.checkpoint = 'Choose an installed checkpoint.';
     }
     if (promptName) {
-      if (prompt.trim()) parameters[promptName] = prompt;
-      else found.prompt = 'Write or rebuild the prompt.';
+      if (prompt.trim()) {
+        parameters[promptName] = prompt;
+        if (!promptEdited && builtOrigin) origins[promptName] = builtOrigin;
+      } else found.prompt = 'Write or rebuild the prompt.';
     }
     for (const [name] of imageParameters) {
       if (images[name]) parameters[name] = images[name];
@@ -263,7 +276,10 @@
           try {
             const seed = randomSeed(parameter);
             if (seed === undefined) found[name] = 'No valid seed is available.';
-            else parameters[name] = seed;
+            else {
+              parameters[name] = seed;
+              origins[name] = seedSource;
+            }
           } catch (failure) {
             found[name] =
               failure instanceof Error
@@ -284,17 +300,17 @@
       )
         found[name] =
           'Update your browser to send this number without changing it.';
-    return { parameters, found };
+    return { parameters, found, origins };
   }
 
   async function requestReview(event: SubmitEvent) {
     event.preventDefault();
-    if (!workflow || validating) return;
+    if (!workflow || validating || restored || submitting) return;
     review = undefined;
     reviewProblem = undefined;
     status = '';
     const wf = workflow;
-    const { parameters, found } = collect();
+    const { parameters, found, origins } = collect();
     errors = found;
     if (Object.keys(found).length) {
       status = 'Fix the highlighted fields, then review again.';
@@ -364,6 +380,7 @@
         ignored: result.ignored_profile_values ?? [],
         preset,
         workflow: wf,
+        origins,
       };
       await tick();
       reviewHeading?.focus();
@@ -375,9 +392,11 @@
   }
 
   async function send(body: SubmitRunRequest, key: string) {
+    // Never overwrite an unsettled slot with a different request.
+    if (restored && restored.key !== key) return;
     submitting = true;
     submitProblem = undefined;
-    unsure = false;
+    restored = { key, body };
     savePending(characterId, 'run', { key, body });
     try {
       const run = await api.createRun(body, key);
@@ -390,7 +409,7 @@
       if (isDefinitive(failure)) {
         clearPending(characterId, 'run');
         restored = undefined;
-      } else unsure = true;
+      }
       submitProblem =
         failure instanceof ApiProblemError &&
         failure.type === 'urn:genaimage:problem:workflow-changed'
@@ -407,7 +426,7 @@
 
   function submit() {
     const active = current;
-    if (!active || active.accepted || submitting) return;
+    if (!active || active.accepted || submitting || restored) return;
     void send(active.body, active.key);
   }
 
@@ -427,6 +446,10 @@
       active.preset,
       active.effective,
       `Reviewed request for spec version ${specVersion.version}`,
+      {
+        profileRevision: active.body.checkpoint_profile_revision,
+        origins: active.origins,
+      },
     );
     if (!source) {
       reviewProblem = {
@@ -440,10 +463,6 @@
 
   const display = (value: unknown) =>
     typeof value === 'string' ? value : formatExactJson(value, 0);
-  const describeInherited = ({ source }: Inherited) =>
-    source.kind === 'connection'
-      ? `connected to node ${source.node} output ${source.output}`
-      : source.json;
   const referenceLabel = (item: Reference) =>
     `${item.role}: ${item.note || item.upload_id.slice(0, 19)}`;
 </script>
@@ -457,18 +476,24 @@
 
   {#if restored}
     <section class="notice" aria-labelledby="restored-heading">
-      <h3 id="restored-heading">An earlier submission did not finish</h3>
+      <h3 id="restored-heading">
+        {submitting ? 'Submitting' : 'A submission did not finish'}
+      </h3>
       <p>
-        A run for workflow <code>{restored.body.workflow}</code> was sent but
-        its outcome is unknown. Retrying sends the same request with the same
-        Idempotency-Key, so it can never create a second run. Check
-        <a href="#/jobs">Jobs</a> first if you prefer.
+        A run for workflow <code>{restored.body.workflow}</code>
+        {submitting ? 'is being sent' : 'was sent but its outcome is unknown'}.
+        Until it is settled, nothing else can be reviewed or sent. Retrying
+        sends the same request with the same Idempotency-Key, so it can never
+        create a second run. Check <a href="#/jobs">Jobs</a> first if you prefer.
       </p>
-      <Button onclick={retryRestored} disabled={submitting}
-        >Retry the same request</Button
-      >
-      <Button onclick={discardRestored} disabled={submitting}>Discard it</Button
-      >
+      <div class="actions">
+        <Button onclick={retryRestored} disabled={submitting}
+          >Retry the same request</Button
+        >
+        <Button onclick={discardRestored} disabled={submitting}
+          >Discard it</Button
+        >
+      </div>
     </section>
   {/if}
 
@@ -640,13 +665,17 @@
         {/each}
       </details>
 
-      <Button type="submit" variant="primary" disabled={validating}
+      <Button
+        type="submit"
+        variant="primary"
+        disabled={validating || !!restored}
         >{validating ? 'Checking…' : 'Review what will be submitted'}</Button
       >
     {/if}
   </form>
   <p role="status">{status}</p>
   {#if reviewProblem}<ProblemDetails problem={reviewProblem} />{/if}
+  {#if submitProblem}<ProblemDetails problem={submitProblem} />{/if}
 
   {#if current}
     <section class="review" aria-labelledby="review-heading">
@@ -689,7 +718,12 @@
             <tr>
               <th scope="row">{value.parameter}</th>
               <td class="value">{display(value.value)}</td>
-              <td>{sourceLabel(value, current.workflow, current.preset)}</td>
+              <td
+                >{sourceLabel(value, current.workflow, current.preset, {
+                  origin: current.origins[value.parameter],
+                  profileRevision: current.body.checkpoint_profile_revision,
+                })}</td
+              >
             </tr>
           {/each}
         </tbody>
@@ -699,36 +733,16 @@
             ', ',
           )}.
         </p>{/if}
-      {#if current.inherited.length}
-        <h4>Inherited from the workflow, not changed by this request</h4>
-        <ul>
-          {#each current.inherited as item (`${item.node}.${item.input}`)}
-            <li>
-              {item.parameter}: node {item.node} input {item.input}, {describeInherited(
-                item,
-              )}
-            </li>
-          {/each}
-        </ul>
-      {/if}
+      <InheritedList items={current.inherited} />
       <div class="actions">
         <Button
           variant="primary"
           onclick={submit}
-          disabled={submitting || !!current.accepted}
-          >{current.accepted
-            ? 'Submitted'
-            : unsure
-              ? 'Retry with the same key'
-              : 'Generate one image'}</Button
+          disabled={submitting || !!restored || !!current.accepted}
+          >{current.accepted ? 'Submitted' : 'Generate one image'}</Button
         >
         <Button onclick={startVariations}>Make variations of this</Button>
       </div>
-      {#if unsure}<p role="status">
-          The outcome is unknown. Retrying re-sends the identical request with
-          the same Idempotency-Key.
-        </p>{/if}
-      {#if submitProblem}<ProblemDetails problem={submitProblem} />{/if}
     </section>
   {/if}
 </section>

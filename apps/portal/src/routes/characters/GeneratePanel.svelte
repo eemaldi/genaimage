@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { api } from '../../lib/api/client';
   import type { components } from '../../lib/api/schema';
   import Button from '../../lib/ui/Button.svelte';
@@ -16,7 +16,12 @@
     type WorkflowSummary,
   } from './guided';
   import { toProblem } from './problem';
-  import { loadRecent, rememberGeneration, type Generation } from './storage';
+  import {
+    loadPending,
+    loadRecent,
+    rememberGeneration,
+    type Generation,
+  } from './storage';
   import Variations from './Variations.svelte';
 
   type Character = components['schemas']['CharacterResponse'];
@@ -54,6 +59,8 @@
   let source = $state.raw<VariationSource>();
   let varyProblem = $state<Problem>();
   let varying = $state('');
+  // An unsettled batch from an earlier visit is shown even before any variation is set up.
+  const unsettledBatch = untrack(() => !!loadPending(character.id, 'batch'));
   let generations = $state.raw<Generation[]>([]);
   let controller: AbortController | undefined;
 
@@ -177,7 +184,7 @@
     </p>{/if}
   {#if varying}<p role="status">Reading the recorded run…</p>{/if}
   {#if varyProblem}<ProblemDetails problem={varyProblem} />{/if}
-  {#if source}
+  {#if source || unsettledBatch}
     <Variations
       characterId={character.id}
       {source}
