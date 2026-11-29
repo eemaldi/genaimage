@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { api } from '../../lib/api/client';
   import type { components } from '../../lib/api/schema';
   import Button from '../../lib/ui/Button.svelte';
@@ -38,9 +39,19 @@
     unlinked?: boolean;
   } = $props();
 
-  const keys = createKeys(
-    untrack(() => `${characterId}:decision:${output.id}`),
-  );
+  // One key per output and decision kind, so retrying a decision always finds its own unsettled key.
+  const keySets = new SvelteMap<Choice, ReturnType<typeof createKeys>>();
+  const keysFor = (choice: Choice) => {
+    let keys = keySets.get(choice);
+    if (!keys) {
+      const scope = untrack(
+        () => `${characterId}:decision:${output.id}:${choice}`,
+      );
+      keys = createKeys(scope);
+      keySets.set(choice, keys);
+    }
+    return keys;
+  };
   let loaded = $state<Decision | null | undefined>();
   let problem = $state<Problem>();
   let busy = $state(false);
@@ -83,6 +94,7 @@
       decision: choice,
     };
     // A retry of the same click keeps its key; a new decision gets a new one.
+    const keys = keysFor(choice);
     const key = keys.next(JSON.stringify(body));
     busy = true;
     problem = undefined;

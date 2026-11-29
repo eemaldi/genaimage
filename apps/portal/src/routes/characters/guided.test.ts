@@ -197,3 +197,19 @@ test('draws distinct seeds and gives up on a range that is too small', () => {
     RangeError,
   );
 });
+
+test('a selected profile is still shown when every value was overridden', () => {
+  const source = variationSourceFromReview(
+    workflow,
+    '',
+    [{ parameter: 'steps', value: 12, source: 'user' }],
+    'Reviewed',
+    { profileId: 'sdxl-base', profileRevision: 'sha256:p1' },
+  );
+  expect(source?.profile).toEqual({
+    id: 'sdxl-base',
+    label: 'SDXL base 1.0',
+    revision: 'sha256:p1',
+    unused: true,
+  });
+});

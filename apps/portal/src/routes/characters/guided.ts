@@ -182,7 +182,7 @@ export type VariationSource = {
   /** What the seed column is: the browser draws every seed. */
   seedSource: string;
   layout?: string;
-  profile?: { id: string; label: string; revision: string };
+  profile?: { id: string; label: string; revision: string; unused?: boolean };
   /** A run records its effective values, not the layout or profile that set them. */
   recordedOnly?: boolean;
 };
@@ -207,6 +207,8 @@ export function variationSourceFromReview(
   origin: string,
   context: {
     profileRevision?: string | null;
+    /** The profile the review selected, even when none of its values end up used. */
+    profileId?: string | null;
     origins?: Readonly<Record<string, string>>;
   } = {},
 ): VariationSource | undefined {
@@ -235,6 +237,15 @@ export function variationSourceFromReview(
       };
     }
   }
+  if (!profile && context.profileId)
+    profile = {
+      id: context.profileId,
+      label:
+        workflow.checkpoint_profiles?.find(({ id }) => id === context.profileId)
+          ?.label ?? context.profileId,
+      revision: context.profileRevision ?? 'unknown',
+      unused: true,
+    };
   return {
     workflow: workflow.id,
     workflowRevision: workflow.revision,

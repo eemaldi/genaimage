@@ -448,6 +448,7 @@
       `Reviewed request for spec version ${specVersion.version}`,
       {
         profileRevision: active.body.checkpoint_profile_revision,
+        profileId: active.body.checkpoint_profile,
         origins: active.origins,
       },
     );

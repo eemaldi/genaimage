@@ -42,7 +42,9 @@
   const truncated = new SvelteSet<string>();
   const outputs = new SvelteMap<string, Output[]>();
   const problems = new SvelteMap<string, Problem>();
-  const requested = new SvelteSet<string>();
+  // Not reactive: a failed run must never re-trigger its own request.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const requested = new Set<string>();
   const controller = new AbortController();
   let visible = $state(step);
   onDestroy(() => controller.abort());
@@ -76,22 +78,27 @@
     return all;
   }
 
+  function request(run: string) {
+    requested.add(run);
+    problems.delete(run);
+    collect(run)
+      .then((all) => outputs.set(run, all))
+      .catch((failure: unknown) => {
+        if (controller.signal.aborted) return;
+        // The run stays requested: only the user's "Try again" asks once more.
+        problems.set(
+          run,
+          toProblem(failure, `Could not load outputs of ${run}`),
+        );
+      });
+  }
+
   // Only a run the backend reports as completed can have outputs worth showing.
   $effect(() => {
     for (const entry of entries) {
       const run = entry.runId;
       if (!run || entry.status !== 'completed' || requested.has(run)) continue;
-      requested.add(run);
-      collect(run)
-        .then((all) => outputs.set(run, all))
-        .catch((failure: unknown) => {
-          if (controller.signal.aborted) return;
-          requested.delete(run);
-          problems.set(
-            run,
-            toProblem(failure, `Could not load outputs of ${run}`),
-          );
-        });
+      request(run);
     }
   });
 
@@ -135,9 +142,10 @@
           · Only the first {maxPages * pageLimit} outputs of this run are shown.</span
         >
       {/if}
-      {#if entry.runId && problems.has(entry.runId)}<ProblemDetails
-          problem={problems.get(entry.runId)!}
-        />{/if}
+      {#if entry.runId && problems.has(entry.runId)}
+        <ProblemDetails problem={problems.get(entry.runId)!} />
+        <Button onclick={() => request(entry.runId!)}>Try again</Button>
+      {/if}
     </li>
   {/each}
 </ul>

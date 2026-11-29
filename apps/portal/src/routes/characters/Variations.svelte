@@ -91,17 +91,18 @@
     }
     previewing = true;
     try {
-      const seeds = drawSeeds(source.seedParameter, count);
-      const body = buildBatchBody(source, seeds);
       const sent = source;
+      const expected = count;
+      const seeds = drawSeeds(sent.seedParameter, expected);
+      const body = buildBatchBody(sent, seeds);
       const result = await api.previewBatch(body);
       if (
-        result.workflow_revision !== source.workflowRevision ||
-        result.item_count !== count
+        result.workflow_revision !== sent.workflowRevision ||
+        result.item_count !== expected
       ) {
         problem = {
           title: 'The preview does not match the request',
-          detail: `Expected ${count} items on revision ${source.workflowRevision}.`,
+          detail: `Expected ${expected} items on revision ${sent.workflowRevision}.`,
           recovery: 'Reload the page and set the variations up again.',
         };
         return;
@@ -262,8 +263,13 @@
           <dd>
             {current.source.profile.label} ({current.source.profile.id}),
             revision
-            {current.source.profile.revision}. Batches take no profile, so its
-            values are sent as explicit values.
+            {current.source.profile.revision}.
+            {#if current.source.profile.unused}
+              You overrode all of its values, so none of them is used.
+            {:else}
+              Batches take no profile, so its values are sent as explicit
+              values.
+            {/if}
           </dd>
         {/if}
       </dl>

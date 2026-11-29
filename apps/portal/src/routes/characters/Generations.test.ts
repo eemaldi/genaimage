@@ -185,3 +185,21 @@ test('follows the outputs cursor beyond the first page', async () => {
   show({ kind: 'run', id: 'run-1' });
   await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(2));
 });
+
+test('a failing outputs request is made once until the user tries again', async () => {
+  let fail = true;
+  server.on('GET', '/api/v1/runs/run-1', () => jsonResponse(run('completed')));
+  server.on('GET', '/api/v1/outputs', () =>
+    fail
+      ? jsonResponse({ type: 'about:blank', title: 'Down', status: 503 }, 503)
+      : jsonResponse({ outputs: [outputFixture('run-1:0')] }),
+  );
+  show({ kind: 'run', id: 'run-1' });
+  const retry = await screen.findByRole('button', { name: 'Try again' });
+  await advance(20_000);
+  expect(server.callsTo('GET', '/api/v1/outputs')).toHaveLength(1);
+  fail = false;
+  retry.click();
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
+  expect(server.callsTo('GET', '/api/v1/outputs')).toHaveLength(2);
+});

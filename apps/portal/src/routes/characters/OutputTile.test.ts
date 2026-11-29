@@ -188,3 +188,27 @@ test('a batch output states that it is not linked to the character', async () =>
   show({ unlinked: true });
   expect(await screen.findByText(/not linked to the character/)).toBeTruthy();
 });
+
+test('approve, reject, approve reuses the unsettled key of the first approval', async () => {
+  const user = userEvent.setup();
+  let attempts = 0;
+  server.on('POST', decisionsUrl, (init) => {
+    if (++attempts === 1) throw new TypeError('down');
+    return jsonResponse(decisionFixture(JSON.parse(String(init.body))), 201);
+  });
+  show();
+  await screen.findByText('Not decided');
+  await user.click(screen.getByRole('button', { name: 'Approve Variation 1' }));
+  await screen.findByText(/The outcome is unknown/);
+  await user.click(screen.getByRole('button', { name: 'Reject Variation 1' }));
+  await waitFor(() => expect(decided).toHaveBeenCalledTimes(1));
+  await user.click(screen.getByRole('button', { name: 'Approve Variation 1' }));
+  await waitFor(() => expect(decided).toHaveBeenCalledTimes(2));
+  const [first, reject, again] = server.callsTo('POST', decisionsUrl);
+  expect(again.headers.get('Idempotency-Key')).toBe(
+    first.headers.get('Idempotency-Key'),
+  );
+  expect(reject.headers.get('Idempotency-Key')).not.toBe(
+    first.headers.get('Idempotency-Key'),
+  );
+});
