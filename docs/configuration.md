@@ -31,6 +31,7 @@ value set by an environment variable is read-only there and in the portal.
 | `llm.connect_timeout_secs` | `GENAIMAGE_LLM_CONNECT_TIMEOUT_SECS` | `5` | Restart |
 | `llm.request_timeout_secs` | `GENAIMAGE_LLM_REQUEST_TIMEOUT_SECS` | `60` | Restart |
 | `llm.idle_timeout_secs` | `GENAIMAGE_LLM_IDLE_TIMEOUT_SECS` | `30` | Restart |
+| `llm.context_window` | `GENAIMAGE_LLM_CONTEXT_WINDOW` | unset (unknown) | Restart |
 | `llm.capabilities."<model>"` | none (file only) | none | Restart |
 | `paths.state_database` | `GENAIMAGE_STATE_DATABASE` | `$XDG_DATA_HOME/genaimage/workspaces/<hash>/state.sqlite3` | Restart |
 | `paths.workflows` | `GENAIMAGE_WORKFLOWS` | `workflows/comfyui` in the workspace; may be missing | Restart |
@@ -53,6 +54,33 @@ Notes on individual keys:
   model must support tools and the vision model must support vision. Declare a
   reviewed override with `[llm.capabilities."model-id"]` and `tools` and
   `vision` booleans. The two roles never fall back to each other.
+- `llm.context_window` is the model's context window in tokens. Unset means
+  unknown, and unknown is never guessed. The assistant's first turn is large
+  (the system prompt and every tool schema, about 5.6k tokens), and a long chat
+  grows to many thousands more, whereas Ollama's default window is 4096 tokens
+  and it truncates a longer prompt without saying so. GenAImage therefore sizes
+  the window itself where it can, and refuses to send a request that cannot fit:
+  - On Ollama (a `llm.base_url` ending in `/v1` whose server answers
+    `/api/version`) chat goes through Ollama's native `/api/chat`, which unlike
+    the OpenAI-compatible endpoint accepts `num_ctx`. With the setting unset,
+    `num_ctx` is sized to each request, from 8192 upwards in powers of two, up
+    to the smaller of the model's trained maximum (`/api/show`) and 32768
+    tokens. It never shrinks again while the server runs, because Ollama reloads
+    the model whenever `num_ctx` changes. With the setting set, that exact value
+    is sent, and a value above the model's maximum is an error, not a clamp.
+  - On any other server (llama.cpp, LM Studio) the window cannot be set per
+    request. Set `llm.context_window` to the context length the server loads
+    the model with (for example `--ctx-size`), and GenAImage refuses an oversize
+    request instead of letting the server truncate it. Unset, requests are sent
+    as before and the `llm.context` doctor check warns.
+  - A request needs its estimated size (a conservative three bytes per token,
+    without a tokenizer) plus 2048 tokens reserved for the answer. One that
+    does not fit is never sent: the chat shows an error naming this setting, and
+    the model, tools and prompt are left unchanged. The setting applies to both
+    the text and vision roles, so choose the smaller window if they differ.
+  - Not yet implemented: smaller tool sets per conversation phase and
+    compacting a long history. Until then a conversation that outgrows the
+    window must be continued in a new one.
 - `paths.workflows` is the single writable user workflow root. `paths.packs` is
   a list of read-only pack roots, each a directory of pack directories that
   contain `pack.toml`; the default root holds the bundled `core` pack.

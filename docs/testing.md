@@ -114,6 +114,18 @@ The current scripted scenarios cover:
   `checkpoints.toml`, a proof that no tool writes, model-opinion annotations,
   `list_annotations` paging, and an oversized spec review read whole through
   `get_annotation`.
+- the context window (`assistant_context.rs`, with `FakeContextLlmServer`, a
+  fake that truncates silently past its window the way Ollama and llama.cpp do):
+  against a fake Ollama the first turn, larger than its 4096-token default, goes
+  through `/api/chat` with `num_ctx` sized to it and is never truncated; a
+  declared `llm.context_window` is sent exactly; a window too small for the
+  first turn, or above the model's maximum, makes the chat fail with an error
+  naming `llm.context_window` and sends nothing; a declared window guards a
+  server whose context cannot be set; an unknown window is reported by the
+  `llm.context` doctor check and never guessed. `crates/genaimage-llm/tests/context.rs`
+  covers the sizing steps and `config/settings.rs` the setting's round trip
+  after a reload. An opt-in live test (`live_ollama_first_turn_gets_a_window_that_holds_it`,
+  run with `-- --ignored`) checks the window Ollama really loaded.
 
 The suite protects these safety invariants: model output never submits a run;
 submission requires a valid confirm or edit decision; preview tokens are bound

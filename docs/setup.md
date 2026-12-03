@@ -238,7 +238,11 @@ the documented local default is `http://127.0.0.1:11434/v1`, select exact
 `text_model` and optional `vision_model` IDs, and test the connection. The text
 role must support tools and the vision role must support vision. A model can be
 overridden in `[llm.capabilities."<model>"]`, but GenAImage never substitutes
-the other role. Both probes pin validated addresses. The API accepts only
+the other role. Ollama truncates a prompt longer than its 4096-token default
+silently, and the assistant's first turn is longer. GenAImage sizes Ollama's
+window itself and refuses a request that cannot fit; for any other server set
+`llm.context_window` ([configuration](configuration.md)), and the `llm.context`
+doctor check says whether the window holds the first turn. Both probes pin validated addresses. The API accepts only
 loopback URLs for new endpoints and probes; configure allow-listed private or
 Compose hosts through the file or environment. Public endpoints are never
 permitted.

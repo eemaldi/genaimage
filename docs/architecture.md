@@ -1084,6 +1084,34 @@ intended local options when their compatible APIs are enabled. The registered
 provider drives assistant conversations and tools, prompt assist, workflow
 suggestion, operator-requested output reviews and settings capability probes.
 
+### Context window
+
+A local server truncates a prompt that exceeds its context window without
+saying so, and Ollama's default is 4096 tokens, less than the assistant's first
+turn. `genaimage-core` (`llm_context.rs`) estimates a request from its serialised
+bytes (three bytes per token, a fixed allowance per image, no tokenizer
+dependency) and reserves 2048 tokens for the answer. `LlmProvider::context_window`
+reports what the provider will use: `Unknown`, `Fixed` (the declared
+`llm.context_window`) or `Sized` (Ollama, up to a cap). Every chat request, from
+the assistant, prompt assist, suggestions and vision review alike, passes through
+the provider, which refuses one that cannot fit with `HarnessError::ContextWindow`
+before sending anything. The assistant's stream forwards that text verbatim as
+the terminal `error` event (other provider errors stay generic); it names
+`llm.context_window` and holds no secret.
+
+On an Ollama endpoint the provider chooses the native `/api/chat` over
+`/v1/chat/completions`, because only the native API takes `options.num_ctx`.
+The two share the same messages, tools and images; the native stream is
+newline-delimited JSON with whole tool calls. Detection (`/api/version`) and the
+model's maximum (`/api/show`) are cached after the first success, and the sized
+window only grows, so the model is not reloaded between requests. The
+`llm.context` doctor check compares the same estimate of
+`ConversationService::first_turn_request` with `context_window`, so it cannot
+disagree with the provider. The alternatives were left out for now: a smaller
+tool set per phase changes which tools the model can see mid-conversation, and
+compacting history would rewrite what the user said; both need explicit
+design and are not yet implemented.
+
 Core vision review sends the verified output bytes and recorded run parameters
 through the exact configured vision role model on each request. It never falls
 back to the text model. The `POST /api/v1/outputs/{id}/review` operator endpoint
