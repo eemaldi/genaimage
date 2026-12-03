@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use crate::{
     assistant::VisionReviewService,
     media::{IndexedOutput, OutputListQuery},
-    AssistantTool, Harness, HarnessError, LlmRoles, ParameterKind, Result, RunStatus, ToolContext,
+    AssistantTool, Harness, HarnessError, LlmRoles, LostReason, ParameterKind, Result, RunStatus,
+    ToolContext,
 };
 
 mod characters;
@@ -215,7 +216,12 @@ impl AssistantTool for InspectWorkflowTool {
     }
 }
 
-const LOST_NOTE: &str = "ComfyUI no longer knows this run, as after a restart or crash. Its outcome is unknown, it has no outputs and it was not resubmitted. Tell the user, and propose a new run only if they ask for one.";
+fn lost_note(reason: Option<LostReason>) -> &'static str {
+    match reason {
+        Some(LostReason::CancellationUnconfirmed) => "A cancellation was requested; ComfyUI no longer holds the prompt and no outputs were recorded. The cancellation was never confirmed, so do not call the run cancelled, and it was not resubmitted. Tell the user, and propose a new run only if they ask for one.",
+        _ => "ComfyUI no longer holds this run, for example after a restart or crash, or because its history was cleared or pruned. Its outcome is unknown, no outputs were recorded and it was not resubmitted. Tell the user, and propose a new run only if they ask for one.",
+    }
+}
 
 struct RunStatusTool {
     harness: Arc<Harness>,
@@ -228,7 +234,7 @@ impl AssistantTool for RunStatusTool {
     }
 
     fn description(&self) -> &str {
-        "Reconcile one run and return its durable status. Outputs are included only after the run is completed. Status lost means ComfyUI no longer knows the run (for example after a restart or crash): its outcome is unknown, it has no outputs and it was not resubmitted, so say so and never call it done or failed."
+        "Reconcile one run and return its durable status. Outputs are included only after the run is completed. Status lost means ComfyUI no longer holds the run (see lost_reason and note): its outcome is unknown, no outputs were recorded and it was not resubmitted, so say so and never call it done, failed or cancelled."
     }
 
     fn json_schema(&self) -> Value {
@@ -280,7 +286,8 @@ impl AssistantTool for RunStatusTool {
             }))
         });
         if run.status == RunStatus::Lost {
-            result["note"] = json!(LOST_NOTE);
+            result["lost_reason"] = json!(run.lost_reason);
+            result["note"] = json!(lost_note(run.lost_reason));
         }
         Ok(bounded_tool_result(result))
     }
@@ -677,6 +684,18 @@ fn note(notes: &mut Vec<String>, message: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lost_note_follows_the_recorded_reason() {
+        let cancelled = lost_note(Some(LostReason::CancellationUnconfirmed));
+        assert!(cancelled.contains("cancellation was requested"));
+        assert!(cancelled.contains("do not call the run cancelled"));
+        for reason in [Some(LostReason::PromptAbsent), None] {
+            let note = lost_note(reason);
+            assert!(note.contains("restart or crash") && note.contains("cleared or pruned"));
+            assert!(!note.contains("cancellation"));
+        }
+    }
 
     #[test]
     fn bounded_results_truncate_text_and_arrays_without_changing_exact_values() {

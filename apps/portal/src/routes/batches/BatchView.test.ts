@@ -247,3 +247,25 @@ test('the run table is paginated', async () => {
     51,
   );
 });
+
+test('counts lost runs without blaming a crash or implying success', async () => {
+  client.getBatch.mockResolvedValue(
+    batch({
+      state: 'submitted',
+      items: [
+        item(0, { submission: 'submitted', run_id: 'a', run_status: 'lost' }),
+        item(1, { submission: 'submitted', run_id: 'b', run_status: 'lost' }),
+        item(2, {
+          submission: 'submitted',
+          run_id: 'c',
+          run_status: 'completed',
+        }),
+      ],
+    }),
+  );
+  show();
+  const note = await screen.findByText(/2 of the sent runs were lost/);
+  expect(note.textContent).toMatch(/no outputs were recorded/);
+  expect(note.textContent).toMatch(/not resubmitted/);
+  expect(note.textContent).not.toMatch(/crash/);
+});

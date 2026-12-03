@@ -222,6 +222,31 @@ test('renders recorded provenance, outputs, relationships and lazy workflow JSON
   expect(fake.client.getResolvedWorkflow).not.toHaveBeenCalled();
 });
 
+test.each([
+  ['prompt_absent', /restart or crash/, /cancellation was requested/],
+  [
+    'cancellation_unconfirmed',
+    /cancellation was requested/,
+    /restart or crash/,
+  ],
+] as const)(
+  'explains a lost run from its %s reason',
+  async (reason, shown, hidden) => {
+    const lost: Run = {
+      ...run,
+      status: 'lost',
+      lost_reason: reason,
+      error: 'ComfyUI no longer holds the prompt',
+    };
+    fake.client.getRecordedRun.mockResolvedValue(lost);
+    fake.client.getRun.mockResolvedValue(lost);
+    fake.client.listOutputs.mockResolvedValue({ outputs: [] });
+    await start();
+    expect(screen.getByText(shown)).toBeTruthy();
+    expect(screen.queryByText(hidden)).toBeNull();
+  },
+);
+
 test('offers lazy output review without adding annotations to run provenance', async () => {
   await start();
   expect(fake.client.getOutputAnnotations).not.toHaveBeenCalled();

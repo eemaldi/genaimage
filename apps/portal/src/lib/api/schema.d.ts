@@ -1833,6 +1833,7 @@ export interface components {
             error?: string | null;
             generation_mode: components["schemas"]["GenerationMode"];
             id: string;
+            lost_reason?: null | components["schemas"]["LostReason"];
             manifest_path?: string | null;
             node_warnings?: unknown;
             output_dir: string;
@@ -1912,6 +1913,11 @@ export interface components {
         };
         /** @enum {string} */
         LlmRoleModelState: "present" | "missing" | "not_configured";
+        /**
+         * @description Why a run settled as `lost`.
+         * @enum {string}
+         */
+        LostReason: "prompt_absent" | "cancellation_unconfirmed";
         /**
          * @description A snapshot of one pull. Pulls live in server memory only: after a restart
          *     the id is unknown (404), which never means the model was installed. List the
@@ -2282,6 +2288,7 @@ export interface components {
             derived_from?: string | null;
             error?: string | null;
             id: string;
+            lost_reason?: null | components["schemas"]["LostReason"];
             /** @description Node diagnostics from an accepted submission, if any. */
             node_warnings?: unknown;
             parameters: unknown;

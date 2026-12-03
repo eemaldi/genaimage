@@ -10,7 +10,8 @@ use axum::{
 use genaimage_api as api;
 use genaimage_core::{
     orchestrator::{ReconcileOutcome, ReconcileResult},
-    CharacterLink, Harness, HarnessError, KeyedSubmission, RunRecord, RunRequest, RunStatus,
+    CharacterLink, Harness, HarnessError, KeyedSubmission, LostReason, RunRecord, RunRequest,
+    RunStatus,
 };
 
 use crate::{AppState, Problem};
@@ -565,6 +566,10 @@ pub(super) fn run_response(run: RunRecord) -> api::RunResponse {
         rerun_of: run.rerun_of,
         derived_from: run.derived_from,
         status: api_status(run.status),
+        lost_reason: run.lost_reason.map(|reason| match reason {
+            LostReason::PromptAbsent => api::LostReason::PromptAbsent,
+            LostReason::CancellationUnconfirmed => api::LostReason::CancellationUnconfirmed,
+        }),
         parameters: run.parameters,
         error: run.error,
         node_warnings: run.node_warnings,

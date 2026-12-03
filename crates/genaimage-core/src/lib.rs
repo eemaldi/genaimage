@@ -49,5 +49,5 @@ pub use llm_roles::{
     LlmRoleBinding, LlmRoleHealth, LlmRoleStatus, LlmRoles, LLM_PROVIDER,
 };
 pub use orchestrator::{Harness, KeyedSubmission, MonitorPolicy, RunRequest, TaskHost};
-pub use persistence::{RunRecord, RunStatus};
+pub use persistence::{LostReason, RunRecord, RunStatus};
 pub use workflow::{LoadedWorkflow, ParameterKind, WorkflowManifest};

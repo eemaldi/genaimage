@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { lostAnnouncement } from '../../lib/lost';
   import { SvelteMap } from 'svelte/reactivity';
   import {
     api,
@@ -127,7 +128,7 @@
       completed: 'completed',
       failed: 'failed',
       cancelled: 'cancelled',
-      lost: 'lost: ComfyUI no longer knows it, so its outcome is unknown',
+      lost: lostAnnouncement(run),
       unknown_submission: 'needs reconciliation. Go to Jobs',
     };
     const label = labels[run.status];

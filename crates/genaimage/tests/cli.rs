@@ -964,10 +964,11 @@ async fn run_wait_reports_a_run_lost_to_a_comfyui_restart_instead_of_blocking() 
     let (output, ()) = tokio::join!(run, restart);
     let result = report(output, 7);
     assert_eq!(result["status"], "lost");
+    assert_eq!(result["lost_reason"], "prompt_absent");
     assert!(result["error"]
         .as_str()
         .unwrap()
-        .contains("no longer knows"));
+        .contains("no longer holds"));
     assert_eq!(server.fake.prompt_calls.load(Ordering::SeqCst), 1);
     server.shutdown().await;
 }

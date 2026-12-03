@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { lostCopy } from '../../lib/lost';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { api, ApiProblemError } from '../../lib/api/client';
   import { events } from '../../lib/api/events';
@@ -188,10 +189,7 @@
     </p>
   {/if}
   {#if status === 'lost'}
-    <p>
-      ComfyUI no longer knows this run, as after a restart or crash. Nothing was
-      resubmitted; start a new run deliberately if you still want the image.
-    </p>
+    <p>{lostCopy(row.run)}</p>
   {/if}
   {#if row.run.error}<p>{row.run.error}</p>{/if}
   {#if snapshotProblem}<ProblemDetails problem={snapshotProblem} />{/if}

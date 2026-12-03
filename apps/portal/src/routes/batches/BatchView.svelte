@@ -212,8 +212,9 @@
     {#if lostRuns}
       <p>
         {lostRuns} of the sent runs {lostRuns === 1 ? 'was' : 'were'} lost: ComfyUI
-        no longer knew {lostRuns === 1 ? 'it' : 'them'}, as after a restart or
-        crash. They were not resubmitted and have no outputs.
+        no longer holds {lostRuns === 1 ? 'it' : 'them'}. Their outcome is
+        unknown, no outputs were recorded and they were not resubmitted. Open a
+        run for its reason.
       </p>
     {/if}
   </section>

@@ -43,6 +43,26 @@ pub(super) fn is_transient(error: &HarnessError) -> bool {
     )
 }
 
+fn lost_description(run: &RunRecord) -> (LostReason, String) {
+    if run.status == RunStatus::Cancelling {
+        (
+            LostReason::CancellationUnconfirmed,
+            format!(
+                "A cancellation was requested; ComfyUI no longer holds prompt '{}' and no outputs were recorded. The cancellation was never confirmed and the prompt was not resubmitted.",
+                run.prompt_id
+            ),
+        )
+    } else {
+        (
+            LostReason::PromptAbsent,
+            format!(
+                "ComfyUI no longer holds prompt '{}': it is in neither the queue nor the history, for example after a restart or crash, or because the history was cleared or pruned. The outcome is unknown, the prompt was not resubmitted and no outputs were recorded.",
+                run.prompt_id
+            ),
+        )
+    }
+}
+
 impl Harness {
     pub fn with_monitor_policy(mut self, policy: MonitorPolicy) -> Self {
         self.monitor = policy;
@@ -73,30 +93,32 @@ impl Harness {
         {
             return Ok(());
         }
-        let cancelling = if run.status == RunStatus::Cancelling {
-            " A cancellation had been requested; it was never confirmed."
-        } else {
-            ""
+        let repository = self.repository.as_async();
+        let settled = loop {
+            let current = repository.get(&run.id).await?;
+            if current.status.is_terminal() {
+                break None;
+            }
+            let (reason, message) = lost_description(&current);
+            let guard = TransitionGuard::new(&self.events);
+            match repository
+                .compare_and_set_lost(&run.id, current.status, reason, &message)
+                .await?
+            {
+                Some(updated) => break Some((updated, guard, current.status, reason, message)),
+                None => guard.disarm(),
+            }
         };
-        let message = format!(
-            "{} no longer knows prompt '{}': it is in neither the queue nor the history, as after a restart or crash. The outcome is unknown, the prompt was not resubmitted and no outputs were captured.{cancelling}",
-            self.backend.name(),
-            run.prompt_id
-        );
-        if let Some((updated, transition)) = self
-            .transition_to_terminal(&run.id, RunStatus::Lost, Some(&message), None)
-            .await?
-        {
-            self.repository
-                .as_async()
+        if let Some((updated, transition, previous, reason, message)) = settled {
+            repository
                 .record_event(
                     &run.id,
                     "run_lost",
                     Some(&message),
                     &json!({
-                        "reason": "prompt_absent",
+                        "reason": reason,
                         "prompt_id": run.prompt_id,
-                        "previous_status": run.status,
+                        "previous_status": previous,
                     }),
                 )
                 .await?;

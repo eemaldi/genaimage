@@ -124,18 +124,28 @@ Check the reconciliation `outcome`, not just the run status:
 ComfyUI keeps its queue and history in memory, so a restart or crash (for
 example a GPU fault) forgets every prompt. When ComfyUI answers again and has
 neither queued nor recorded a run's prompt, GenAImage settles the run as `lost`
-and says so in `error` and a `run_lost` event. The outcome is unknown: files may
-exist in ComfyUI's output directory that GenAImage did not record, and it never
-resubmits. Check ComfyUI's logs for the cause, then re-run only if you still
+and says so in `error` and a `run_lost` event, with a `lost_reason`:
+`prompt_absent`, or `cancellation_unconfirmed` if you had asked to cancel it
+(it is then still not `cancelled`). A cleared or pruned ComfyUI history looks
+the same as a restart. The outcome is unknown: files may exist in ComfyUI's
+output directory that GenAImage did not record, and it never resubmits. Check ComfyUI's logs for the cause, then re-run only if you still
 want the image (`genaimage jobs show <run-id>`, then submit again or use the
 portal's re-run). A late result for a lost run is not adopted.
+
+### Downgrading after a run was lost
+
+`lost` is stored as a run status, with the reason in a column added by schema
+version 19. An older GenAImage binary refuses a database at schema 19, and one
+that does read the status fails on `lost`. Before downgrading, back up the
+database; there is no downgrade migration.
 
 ## A run is stuck after restart
 
 While ComfyUI is down or unreadable the monitor keeps the run as it was,
 records `backend_unreachable` once and retries with back-off of up to 30
 seconds. When ComfyUI answers it records `backend_recovered` and carries on, or
-settles the run as `lost` if ComfyUI no longer knows it. After 15 minutes
+settles the run as `lost` if ComfyUI no longer holds it. A run on a reachable
+ComfyUI that never resolves is polled without a time bound. After 15 minutes
 without an answer the monitor records `monitor_stopped` and ends without
 settling the run. Once ComfyUI is back, use `jobs reconcile` to compare
 persisted prompt/client IDs with ComfyUI queue and history. A WebSocket failure

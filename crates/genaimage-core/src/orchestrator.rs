@@ -26,8 +26,8 @@ use crate::{
     },
     media,
     persistence::{
-        database_matches_settings, BatchLink, NewRun, OutputRecord, RunEvent, RunRecord,
-        RunRepository, RunStatus, SubmissionReservation,
+        database_matches_settings, BatchLink, LostReason, NewRun, OutputRecord, RunEvent,
+        RunRecord, RunRepository, RunStatus, SubmissionReservation,
     },
     uploads::{detected_type, UploadMetadata, UploadStore},
     workflow::{
@@ -2293,13 +2293,19 @@ impl Harness {
         tokio::pin!(poll);
         let mut outage: Option<(Instant, u32)> = None;
         let mut events_open = true;
+        let mut socket_noise = false;
         loop {
             tokio::select! {
                 _ = &mut stopped => return repository.get(run_id).await,
                 event = monitor.recv(), if events_open => {
                     if let Some(event) = event {
-                        let relevant = event.prompt_id.as_deref().is_none()
-                            || event.prompt_id.as_deref() == Some(initial.prompt_id.as_str());
+                        // A WebSocket that cannot connect repeats the same event at every
+                        // reconnect; only the first of a run of them is recorded.
+                        let noise = matches!(event.event_type.as_str(), "websocket_error" | "websocket_closed");
+                        let repeated = noise && std::mem::replace(&mut socket_noise, true);
+                        socket_noise &= noise;
+                        let relevant = !repeated && (event.prompt_id.as_deref().is_none()
+                            || event.prompt_id.as_deref() == Some(initial.prompt_id.as_str()));
                         if relevant {
                             repository.record_event(
                                 run_id,

@@ -356,7 +356,8 @@ async fn run_status_reports_a_run_lost_to_a_comfyui_restart_without_outputs() {
     assert!(status["error"]
         .as_str()
         .unwrap()
-        .contains("no longer knows"));
+        .contains("no longer holds"));
+    assert_eq!(status["lost_reason"], "prompt_absent");
     assert!(status["note"].as_str().unwrap().contains("not resubmitted"));
     let lost = invoke(&api, "list_runs", json!({"status": "lost"}))
         .await

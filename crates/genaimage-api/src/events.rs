@@ -65,6 +65,8 @@ pub struct EventRun {
     pub workflow_sha256: String,
     pub generation_mode: GenerationMode,
     pub status: crate::RunStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_reason: Option<crate::LostReason>,
     pub parameters: Value,
     pub output_dir: String,
     pub manifest_path: Option<String>,

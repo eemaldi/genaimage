@@ -2278,6 +2278,16 @@
           "id": {
             "type": "string"
           },
+          "lost_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LostReason"
+              }
+            ]
+          },
           "manifest_path": {
             "type": [
               "string",
@@ -2596,6 +2606,14 @@
           "present",
           "missing",
           "not_configured"
+        ],
+        "type": "string"
+      },
+      "LostReason": {
+        "description": "Why a run settled as `lost`.",
+        "enum": [
+          "prompt_absent",
+          "cancellation_unconfirmed"
         ],
         "type": "string"
       },
@@ -3789,6 +3807,17 @@
           },
           "id": {
             "type": "string"
+          },
+          "lost_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LostReason",
+                "description": "Present only when `status` is `lost`."
+              }
+            ]
           },
           "node_warnings": {
             "description": "Node diagnostics from an accepted submission, if any."

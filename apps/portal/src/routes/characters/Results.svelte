@@ -59,7 +59,7 @@
     failed: 'Failed',
     cancelling: 'Cancelling',
     cancelled: 'Cancelled',
-    lost: 'Lost: ComfyUI no longer knows it, so its outcome is unknown',
+    lost: 'Lost: ComfyUI no longer holds it, so its outcome is unknown',
   };
 
   /** Follows the cursor; past `maxPages` pages the cap is stated, never hidden. */
