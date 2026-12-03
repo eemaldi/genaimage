@@ -40,8 +40,8 @@ pub use event::{
 };
 pub use extensions::{
     AssistantTool, ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, ConfirmationTier,
-    EventSink, ExtensionRegistry, LlmModel, LlmProvider, SinkNotification, ToolCall, ToolContext,
-    ToolDefinition,
+    EventSink, ExtensionRegistry, LlmModel, LlmProvider, ReportedCapabilities, SinkNotification,
+    ToolCall, ToolContext, ToolDefinition,
 };
 pub use image_backend::ImageBackend;
 pub use llm_roles::{

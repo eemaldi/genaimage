@@ -15,7 +15,7 @@ use genaimage_core::{
         InstalledModel, LlmModelManager, ModelListing, ModelSource, PullEvent, PullProgress,
         PullStream,
     },
-    HarnessError, LlmProvider, Result,
+    HarnessError, LlmProvider, ReportedCapabilities, Result,
 };
 use reqwest::{Response, Url};
 use serde::Deserialize;
@@ -28,6 +28,7 @@ use super::{
 };
 
 const MAX_TAGS_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SHOW_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_VERSION_BODY_BYTES: usize = 16 * 1024;
 const DEFAULT_MAX_PULL_LINE_BYTES: usize = 64 * 1024;
 const DEFAULT_PULL_OVERALL_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
@@ -199,6 +200,47 @@ impl OllamaModelManager {
         .await;
         self.provider
             .error(format!("{operation} returned HTTP {status}: {message}"))
+    }
+}
+
+impl OpenAiCompatibleProvider {
+    /// Ollama's `/api/show` `capabilities`; no evidence when the endpoint is not
+    /// Ollama or does not list them.
+    pub(crate) async fn ollama_capabilities(&self, model: &str) -> Result<ReportedCapabilities> {
+        let none = ReportedCapabilities::default();
+        let Some(url) = native_base(self.base_url()).and_then(|base| base.join("api/show").ok())
+        else {
+            return Ok(none);
+        };
+        let response = self
+            .send(
+                self.request(&self.connection().await?.http, reqwest::Method::POST, url)
+                    .header(reqwest::header::ACCEPT, "application/json")
+                    .json(&json!({ "model": model })),
+            )
+            .await?;
+        if !response.status().is_success() {
+            return Ok(none);
+        }
+        let bytes = read_limited_body(
+            response,
+            self.options.first_byte_timeout,
+            MAX_SHOW_BODY_BYTES,
+            "Ollama model details",
+            self.options.api_key.as_deref(),
+        )
+        .await?;
+        let listed = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|value| value.get("capabilities").cloned())
+            .and_then(|value| value.as_array().cloned());
+        Ok(listed.map_or(none, |names| {
+            let has = |name: &str| Some(names.iter().any(|item| item.as_str() == Some(name)));
+            ReportedCapabilities {
+                tools: has("tools"),
+                vision: has("vision"),
+            }
+        }))
     }
 }
 

@@ -21,7 +21,7 @@ use crate::{
     assistant::{inspect_shipped_templates, PromptStatus, PromptTemplateState},
     config::ResolvedConfig,
     image_backend::{parse_release, MIN_TARGETED_INTERRUPT},
-    AssistantUnavailable, Harness, LlmRoleBinding, LlmRoles, LoadedWorkflow,
+    AssistantUnavailable, Harness, LlmRole, LlmRoleBinding, LlmRoles, LoadedWorkflow,
 };
 
 pub const SERVER: &str = "server";
@@ -891,6 +891,17 @@ async fn llm_checks(
         format!("The LLM answered and lists {} models.", models.len()),
     );
     let (text, vision) = tokio::join!(roles.text(), roles.vision());
+    let evidence = |role: LlmRole| async move {
+        let model = roles.model(role);
+        if model.is_empty() {
+            return (None, None);
+        }
+        timeout(options.llm_deadline, roles.capability_evidence(model))
+            .await
+            .unwrap_or((None, None))
+    };
+    let (text_evidence, vision_evidence) =
+        tokio::join!(evidence(LlmRole::Text), evidence(LlmRole::Vision));
     [
         reachable,
         role_check(
@@ -898,6 +909,7 @@ async fn llm_checks(
             "llm.text_model",
             &config.text_model,
             text,
+            text_evidence,
             &listed,
         ),
         role_check(
@@ -905,6 +917,7 @@ async fn llm_checks(
             "llm.vision_model",
             &config.vision_model,
             vision,
+            vision_evidence,
             &listed,
         ),
     ]
@@ -916,6 +929,7 @@ fn role_check(
     key: &str,
     model: &str,
     binding: Result<LlmRoleBinding, AssistantUnavailable>,
+    (tools, vision): (Option<bool>, Option<bool>),
     listed: &[&str],
 ) -> DoctorCheck {
     let is_vision = id == LLM_VISION;
@@ -957,19 +971,32 @@ fn role_check(
             format!("The model list became unavailable: {}", clean(&reason, None)),
             "Check that the LLM server is still running and run `genaimage doctor` again.",
         ),
+        Ok(_) if is_vision && vision == Some(false) => DoctorCheck::error(
+            id,
+            format!("Model '{model}' reports no image input support."),
+            format!("Set `{key}` to a vision-capable model, or, if '{model}' does accept images, declare it with `vision = true` under {table} in genaimage.toml."),
+        ),
         Ok(binding) if !is_vision && !binding.supports_tools() => DoctorCheck::warning(
             id,
             format!("Model '{model}' does not report tool-calling support."),
             format!("Assistant tools will be refused. Set `{key}` to a tool-capable model, or declare `tools = true` under {table} in genaimage.toml if it does support tools."),
         ),
-        Ok(binding) => DoctorCheck::ok(
+        Ok(_) => DoctorCheck::ok(
             id,
             format!(
                 "Model '{model}' is available (tools: {}, vision: {}).",
-                if binding.supports_tools() { "yes" } else { "no" },
-                if binding.supports_vision() { "yes" } else { "no" }
+                evidence_word(tools),
+                evidence_word(vision)
             ),
         ),
+    }
+}
+
+fn evidence_word(evidence: Option<bool>) -> &'static str {
+    match evidence {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
     }
 }
 

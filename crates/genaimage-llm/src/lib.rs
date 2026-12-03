@@ -16,7 +16,8 @@ use genaimage_core::{
     async_trait,
     config::{validate_endpoint, validate_endpoint_addresses},
     extensions::{
-        ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, LlmModel, ToolCall,
+        ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, LlmModel,
+        ReportedCapabilities, ToolCall,
     },
     HarnessError, LlmProvider, Result,
 };
@@ -362,6 +363,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 })
             })
             .collect()
+    }
+
+    async fn reported_capabilities(&self, model: &str) -> Result<ReportedCapabilities> {
+        self.ollama_capabilities(model).await
     }
 }
 

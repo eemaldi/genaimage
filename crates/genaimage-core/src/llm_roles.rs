@@ -456,6 +456,23 @@ impl LlmRoles {
         }
     }
 
+    /// Capability evidence for diagnostics: a configured override wins, then
+    /// what the server reports; `None` is unknown, never assumed.
+    pub async fn capability_evidence(&self, model: &str) -> (Option<bool>, Option<bool>) {
+        let overrides = self.capability_overrides.get(model);
+        let reported = match &self.provider {
+            Some(provider) => provider
+                .reported_capabilities(model)
+                .await
+                .unwrap_or_default(),
+            None => Default::default(),
+        };
+        (
+            overrides.and_then(|value| value.tools).or(reported.tools),
+            overrides.and_then(|value| value.vision).or(reported.vision),
+        )
+    }
+
     pub(crate) fn capabilities(&self, model: &LlmModel) -> (bool, bool) {
         let override_capabilities = self.capability_overrides.get(&model.id);
         (
