@@ -114,6 +114,7 @@ pub struct FakeLlmScript {
     models_error: Option<(StatusCode, String)>,
     chat_response_delay: Duration,
     models_response_delay: Duration,
+    show: Option<Value>,
 }
 
 impl Default for FakeLlmScript {
@@ -146,6 +147,7 @@ impl FakeLlmScript {
             models_error: None,
             chat_response_delay: Duration::ZERO,
             models_response_delay: Duration::ZERO,
+            show: None,
         }
     }
 
@@ -164,6 +166,13 @@ impl FakeLlmScript {
             "object": "list",
             "data": ids.into_iter().map(|id| json!({ "id": id.into() })).collect::<Vec<_>>()
         });
+        self
+    }
+
+    /// Makes the fake answer Ollama's `/api/show` with `capabilities` per model,
+    /// given as `{"model": ["completion", "vision"]}`; other models get 404.
+    pub fn with_ollama_show(mut self, capabilities: Value) -> Self {
+        self.show = Some(capabilities);
         self
     }
 
@@ -316,6 +325,24 @@ async fn fake_models(State(state): State<FakeLlmState>) -> Response {
     Json(script.models).into_response()
 }
 
+async fn fake_show(State(state): State<FakeLlmState>, Json(body): Json<Value>) -> Response {
+    let script = state
+        .scripts
+        .lock()
+        .expect("script lock")
+        .first()
+        .expect("fake LLM script")
+        .clone();
+    let listed = body
+        .get("model")
+        .and_then(Value::as_str)
+        .and_then(|model| script.show?.get(model).cloned());
+    match listed {
+        Some(capabilities) => Json(json!({ "capabilities": capabilities })).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 /// Owns a loopback fake OpenAI-compatible server and aborts it on drop.
 pub struct FakeLlmServer {
     address: SocketAddr,
@@ -338,6 +365,7 @@ impl FakeLlmServer {
         let app = Router::new()
             .route("/v1/chat/completions", post(fake_chat))
             .route("/v1/models", get(fake_models))
+            .route("/api/show", post(fake_show))
             .with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0")
             .await

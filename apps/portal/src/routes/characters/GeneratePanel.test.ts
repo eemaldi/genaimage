@@ -35,7 +35,7 @@ const server = createFakeServer();
 hoisted.client = createApiClient(server.fetcher);
 
 const recorded = (revision: string | null) =>
-  `{"id":"run-1","status":"completed","workflow_id":"character-portrait","workflow_version":"1.0.0","workflow_sha256":"x","workflow_revision":${JSON.stringify(revision)},"created_at":"2026-11-28T10:00:00Z","updated_at":"2026-11-28T10:00:00Z","prompt_id":"p","parameters":{"checkpoint":"sd_xl_base_1.0.safetensors","prompt":"A pilot","seed":18446744073709551615,"cfg":7.0,"steps":30}}`;
+  `{"id":"run-1","status":"completed","workflow_id":"character-portrait","workflow_version":"1.0.0","workflow_sha256":"x","workflow_revision":${JSON.stringify(revision)},"created_at":"2026-11-28T10:00:00Z","updated_at":"2026-11-28T10:00:00Z","prompt_id":"p","character":{"id":"char-1","spec_version":2},"parameters":{"checkpoint":"sd_xl_base_1.0.safetensors","prompt":"A pilot","seed":18446744073709551615,"cfg":7.0,"steps":30}}`;
 const workflowText = (revision = 'rev-1') =>
   JSON.stringify(workflowFixture({ revision }));
 
@@ -123,6 +123,7 @@ test('vary this prefills a batch from the recorded run, pinned to its revision',
       '"parameters":{"checkpoint":"sd_xl_base_1.0.safetensors","prompt":"A pilot","cfg":7.0,"steps":30}',
     );
     expect(body).toContain('"workflow_revision":"rev-1"');
+    expect(body).toContain('"character":{"id":"char-1","spec_version":2}');
     expect(body).not.toContain('"seed":18446744073709551615,');
     return jsonResponse({
       workflow_revision: 'rev-1',

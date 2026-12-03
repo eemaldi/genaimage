@@ -164,6 +164,30 @@ test('profile values become explicit shared values for a batch, without the seed
   );
 });
 
+test('a reviewed batch carries the character and checkpoint profile links', () => {
+  const source = variationSourceFromReview(
+    workflow,
+    'portrait-2x3',
+    [
+      { parameter: 'seed', value: 1, source: 'user' },
+      {
+        parameter: 'steps',
+        value: 30,
+        source: 'checkpoint_profile',
+        checkpoint_profile: 'sdxl-base',
+      },
+    ],
+    'This review',
+    {
+      profileRevision: 'sha256:abc',
+      character: { id: 'char-1', specVersion: 3 },
+    },
+  )!;
+  expect(stringifyBindingJson(buildBatchBody(source, [7]))).toBe(
+    '{"workflow":"character-portrait","workflow_revision":"rev-1","preset":"portrait-2x3","parameters":{"steps":30},"sweep":{"seeds":{"parameter":"seed","values":[7]}},"max_items":1,"character":{"id":"char-1","spec_version":3},"checkpoint_profile":"sdxl-base","checkpoint_profile_revision":"sha256:abc"}',
+  );
+});
+
 test('a variation is pinned to the run revision or refused', () => {
   const run = {
     id: 'run-1',

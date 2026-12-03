@@ -18,7 +18,7 @@
     runId?: string | null;
     status?: Status | null;
     error?: string | null;
-    /** Not linked to the character: the batch API carries no character link. */
+    /** The batch was not linked to this character. */
     unlinked?: boolean;
   };
 

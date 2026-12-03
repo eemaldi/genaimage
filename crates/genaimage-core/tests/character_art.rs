@@ -299,7 +299,7 @@ fn the_pack_declares_every_node_class_its_graphs_use() {
 fn the_concept_art_templates_keep_the_required_turnaround_wording() {
     let turnaround = fs::read_to_string(pack_dir().join("templates/turnaround.toml")).unwrap();
     assert!(turnaround.contains(
-        "character turnaround sheet, front view, side view, back view, same character, consistent design, neutral pose, plain background"
+        "character turnaround sheet, exactly three full-length figures in a row, front view, side view, back view, same character, consistent design, neutral pose, plain background"
     ));
     let concept = fs::read_to_string(pack_dir().join("templates/concept-art.toml")).unwrap();
     for placeholder in [

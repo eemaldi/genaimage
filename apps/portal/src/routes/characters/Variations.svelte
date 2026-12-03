@@ -193,9 +193,10 @@
         Each variation runs the same pinned workflow revision <code
           >{source.workflowRevision}</code
         >
-        with a different seed. Origin: {source.origin}. Variations are not
-        linked to the character automatically, because batches carry no
-        character link; you judge them against the current spec version below.
+        with a different seed. Origin: {source.origin}. {#if source.character}They
+          are linked to this character, spec version {source.character
+            .specVersion}.{:else}They are not linked to this character, because
+          the run they vary recorded no character link.{/if}
       </p>
     {/if}
     {#if restored}
@@ -256,6 +257,13 @@
           <code>{current.source.workflow}</code>, revision
           <code>{current.source.workflowRevision}</code>
         </dd>
+        <dt>Character</dt>
+        <dd>
+          {#if current.source.character}<code
+              >{current.source.character.id}</code
+            >, spec version {current.source.character.specVersion}{:else}Not
+            linked{/if}
+        </dd>
         <dt>Layout</dt>
         <dd>{current.source.layout ?? 'None'}</dd>
         {#if current.source.profile}
@@ -266,9 +274,11 @@
             {current.source.profile.revision}.
             {#if current.source.profile.unused}
               You overrode all of its values, so none of them is used.
+            {:else if current.source.profile.revision === 'unknown'}
+              The profile revision is unknown, so no profile link is sent; its
+              values are sent as explicit values.
             {:else}
-              Batches take no profile, so its values are sent as explicit
-              values.
+              Its values are also sent as explicit values.
             {/if}
           </dd>
         {/if}

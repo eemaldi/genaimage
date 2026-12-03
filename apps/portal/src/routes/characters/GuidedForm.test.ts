@@ -408,6 +408,7 @@ test('hands a reviewed setup to variations without the swept seed', async () => 
   const [source] = onVariations.mock.calls[0];
   expect(source.workflowRevision).toBe('rev-1');
   expect(source.preset).toBe('portrait-2x3');
+  expect(source.character).toEqual({ id: 'char-1', specVersion: 3 });
   expect(Object.keys(source.parameters)).toEqual([
     'checkpoint',
     'prompt',

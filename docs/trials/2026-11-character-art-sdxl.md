@@ -33,7 +33,7 @@ confirmed.
 | 3. Four variations | `submit_variations` with count 4. The card listed the four server-generated seeds. All four completed and are consistent, single-figure, painterly studies. |
 | 4. Approve one | `decide_output` card on one variation; approval recorded against spec version 1. |
 | 5. Rerun with a change ("make the coat darker") | Failed twice because of a harness bug (fixed, see below), then produced a card whose diff showed only the prompt. One attempt was lost to a ComfyUI GPU fault; a second, deliberately confirmed attempt completed. The coat is visibly darker. |
-| 6. Turnaround sheet | Worked on the second attempt (the model guessed the workflow revision and put `seed` at the top level on the first). Painterly and consistent in costume, but the sheet shows five figures, not three. |
+| 6. Turnaround sheet | Worked on the second attempt (the model guessed the workflow revision and put `seed` at the top level on the first). Painterly and consistent in costume, but the sheet shows five figures, not three (template wording tightened to "exactly three full-length figures in a row" by #185). |
 | 7. Inpaint with attached images | Feasible. The approved output was downloaded, a head mask was drawn with PIL, and both were attached in the chat. The model used the two upload IDs exactly and the card listed them. Result: the teal bandana was repainted cleanly inside the mask only. One attempt was lost to a GPU fault; the second completed. Sketch-to-image was not tried. |
 | 8. Spec review with no vision model | The tool refused honestly: `vision review unavailable: assistant Vision role is not configured: llm.vision_model is empty`. No fallback to the text model happened in the harness. The text model then wrote its own "manual review" of an image it cannot see, with invented ticks (see bug 4, fixed in the prompt). |
 
@@ -119,7 +119,7 @@ so changing it is a deliberate edit of both.
    images and must stop when a review tool reports the vision role unavailable.
    The new prompt hash is appended to `DEFAULT_HASH_HISTORY`. Models other than
    qwen3:8b are untested, so this reduces the risk but is not a guarantee.
-5. Not fixed: the doctor reports "Model 'qwen3:8b' is available (tools: yes,
+5. Fixed by #185 (the doctor now reports `unknown` without evidence, and uses Ollama `/api/show` capabilities): the doctor reported "Model 'qwen3:8b' is available (tools: yes,
    vision: yes)" while the text model is a text-only model. The capability probe
    comes from Ollama's metadata, which this model reports incorrectly.
    Not harmful here (no vision role is configured) but it is misleading.

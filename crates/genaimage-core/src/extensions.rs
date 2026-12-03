@@ -105,6 +105,13 @@ pub struct LlmModel {
     pub supports_vision: bool,
 }
 
+/// What a server affirmatively reports about a model; `None` means no evidence.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReportedCapabilities {
+    pub tools: Option<bool>,
+    pub vision: Option<bool>,
+}
+
 /// Streams chat for the explicitly selected model, including tool proposals and
 /// vision inputs. Unsupported capabilities must fail rather than silently
 /// switch models or discard prompts, images or tools. Reject a request for
@@ -116,6 +123,12 @@ pub struct LlmModel {
 pub trait LlmProvider: Send + Sync {
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream>;
     async fn list_models(&self) -> Result<Vec<LlmModel>>;
+
+    /// Capabilities the server reports for one model, for diagnostics only.
+    /// The default reports no evidence.
+    async fn reported_capabilities(&self, _model: &str) -> Result<ReportedCapabilities> {
+        Ok(ReportedCapabilities::default())
+    }
 }
 
 /// How a client renders a confirmation. The protocol never differs: both tiers

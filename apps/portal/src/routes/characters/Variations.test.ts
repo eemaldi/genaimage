@@ -121,6 +121,29 @@ test('previews every item with exact seeds before anything is created', async ()
   expect(server.callsTo('POST', '/api/v1/batches')).toHaveLength(0);
 });
 
+test('sends the character and checkpoint profile links, previewed and created identically', async () => {
+  const user = userEvent.setup();
+  show({
+    source: {
+      ...source(),
+      character: { id: 'char-1', specVersion: 3 },
+      profile: { id: 'sdxl-base', label: 'SDXL base', revision: 'sha256:abc' },
+    },
+  });
+  await preview(user);
+  expect(await screen.findAllByText(/spec version 3/)).not.toHaveLength(0);
+  await user.click(
+    await screen.findByRole('button', { name: 'Create 3 variations' }),
+  );
+  await waitFor(() => expect(onBatch).toHaveBeenCalledTimes(1));
+  const [preflight] = server.callsTo('POST', '/api/v1/batches/preview');
+  const [created] = server.callsTo('POST', '/api/v1/batches');
+  const links =
+    '"character":{"id":"char-1","spec_version":3},"checkpoint_profile":"sdxl-base","checkpoint_profile_revision":"sha256:abc"}';
+  expect(String(preflight.body).endsWith(links)).toBe(true);
+  expect(created.body).toBe(preflight.body);
+});
+
 test('creates exactly the previewed batch with one key and reports it', async () => {
   const user = userEvent.setup();
   show();

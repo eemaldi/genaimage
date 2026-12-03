@@ -16,7 +16,8 @@ use genaimage_core::{
     async_trait,
     config::{validate_endpoint, validate_endpoint_addresses},
     extensions::{
-        ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, LlmModel, ToolCall,
+        ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, LlmModel,
+        ReportedCapabilities, ToolCall,
     },
     HarnessError, LlmProvider, Result,
 };
@@ -310,6 +311,40 @@ impl LlmProvider for OpenAiCompatibleProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<LlmModel>> {
+        self.model_entries()
+            .await?
+            .iter()
+            .map(|model| {
+                let id = model
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| self.error("model listing contains a model without an ID"))?;
+                Ok(LlmModel {
+                    id: id.to_owned(),
+                    supports_tools: explicit_capability(model, "tools").unwrap_or(true),
+                    supports_vision: explicit_capability(model, "vision").unwrap_or(true),
+                })
+            })
+            .collect()
+    }
+
+    async fn reported_capabilities(&self, model: &str) -> Result<ReportedCapabilities> {
+        let shown = self.ollama_capabilities(model).await?;
+        let entries = self.model_entries().await?;
+        let entry = entries
+            .iter()
+            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(model));
+        let listed = |name| entry.and_then(|entry| explicit_capability(entry, name));
+        Ok(ReportedCapabilities {
+            tools: shown.tools.or_else(|| listed("tools")),
+            vision: shown.vision.or_else(|| listed("vision")),
+        })
+    }
+}
+
+impl OpenAiCompatibleProvider {
+    async fn model_entries(&self) -> Result<Vec<Value>> {
         let response = self
             .send(
                 self.request(
@@ -343,25 +378,11 @@ impl LlmProvider for OpenAiCompatibleProvider {
         .await?;
         let value = serde_json::from_slice::<Value>(&bytes)
             .map_err(|error| self.error(format!("model listing returned invalid JSON: {error}")))?;
-        let models = value
+        value
             .get("data")
             .and_then(Value::as_array)
-            .ok_or_else(|| self.error("model listing JSON is missing the 'data' array"))?;
-        models
-            .iter()
-            .map(|model| {
-                let id = model
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(|| self.error("model listing contains a model without an ID"))?;
-                Ok(LlmModel {
-                    id: id.to_owned(),
-                    supports_tools: capability(model, "tools"),
-                    supports_vision: capability(model, "vision"),
-                })
-            })
-            .collect()
+            .cloned()
+            .ok_or_else(|| self.error("model listing JSON is missing the 'data' array"))
     }
 }
 
@@ -372,12 +393,11 @@ struct RequestCapabilities<'a> {
     images: bool,
 }
 
-fn capability(model: &Value, name: &str) -> bool {
+fn explicit_capability(model: &Value, name: &str) -> Option<bool> {
     model
         .get(format!("supports_{name}"))
         .or_else(|| model.pointer(&format!("/capabilities/{name}")))
         .and_then(Value::as_bool)
-        .unwrap_or(true)
 }
 
 fn is_capability_message(message: &str, names: &[&str]) -> bool {

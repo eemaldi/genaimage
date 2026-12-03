@@ -35,7 +35,7 @@
     decision?: Decision;
     decided?: (decision: Decision) => void;
     vary?: (output: Output) => void;
-    /** The output comes from a batch, which carries no character link. */
+    /** The output comes from a batch that was not linked to this character. */
     unlinked?: boolean;
   } = $props();
 

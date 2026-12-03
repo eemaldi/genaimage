@@ -172,6 +172,29 @@ test('batch outputs say they are not linked to the character', async () => {
   ).toBeTruthy();
 });
 
+test('batch outputs linked to this character carry no caveat', async () => {
+  server.on('GET', '/api/v1/batches/batch-1', () =>
+    jsonResponse(
+      batch({
+        id: 'batch-1',
+        state: 'submitted',
+        character: { id: 'char-1', spec_version: 2 },
+        items: [
+          item(0, {
+            submission: 'submitted',
+            run_id: 'run-a',
+            run_status: 'completed',
+          }),
+        ],
+      }),
+    ),
+  );
+  server.on('GET', '/api/v1/outputs', { outputs: [outputFixture('run-a:0')] });
+  show({ kind: 'batch', id: 'batch-1' });
+  await screen.findByRole('article');
+  expect(screen.queryByText(/not linked to the character/)).toBeNull();
+});
+
 test('follows the outputs cursor beyond the first page', async () => {
   server.on('GET', '/api/v1/runs/run-1', () => jsonResponse(run('completed')));
   const calls = server.calls;

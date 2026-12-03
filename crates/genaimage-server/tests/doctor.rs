@@ -322,6 +322,52 @@ async fn a_vision_role_without_image_capability_is_an_error() {
 }
 
 #[tokio::test]
+async fn capabilities_are_reported_only_with_evidence() {
+    let listing = json!({"object": "list", "data": [{"id": "assistant"}, {"id": "looker"}]});
+    let script = FakeLlmScript::default().with_models_response(listing);
+    let env = [("GENAIMAGE_LLM_VISION_MODEL", "looker")];
+
+    let (_llm, url) = llm(script.clone()).await;
+    let api = configured(&url, &env).await;
+    let unknown = report(&api).await;
+    for id in ["llm.text", "llm.vision"] {
+        assert!(
+            check(&unknown, id)
+                .summary
+                .contains("tools: unknown, vision: unknown"),
+            "{}",
+            check(&unknown, id).summary
+        );
+    }
+    api.shutdown().await;
+
+    let shown = json!({"assistant": ["completion", "tools"], "looker": ["completion", "vision"]});
+    let (_llm, url) = llm(script.clone().with_ollama_show(shown)).await;
+    let api = configured(&url, &env).await;
+    let known = report(&api).await;
+    assert!(check(&known, "llm.text")
+        .summary
+        .contains("tools: yes, vision: no"));
+    assert!(check(&known, "llm.vision")
+        .summary
+        .contains("tools: no, vision: yes"));
+    api.shutdown().await;
+
+    let text_only =
+        json!({"assistant": ["completion", "tools"], "looker": ["completion", "tools"]});
+    let (_llm, url) = llm(script.with_ollama_show(text_only)).await;
+    let api = configured(&url, &env).await;
+    let report = report(&api).await;
+    assert_failing(
+        &report,
+        "llm.vision",
+        DoctorStatus::Error,
+        "[llm.capabilities.\"looker\"]",
+    );
+    api.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_llm_that_fails_its_model_listing_skips_the_role_checks() {
     let (_llm, url) =
         llm(FakeLlmScript::default().with_models_error(500, "backend exploded")).await;
