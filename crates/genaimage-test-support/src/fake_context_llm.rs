@@ -35,6 +35,20 @@ pub enum FakeShow {
     Missing,
     /// A body without any `*.context_length`.
     NoContextLength,
+    /// Never answers.
+    Hang,
+}
+
+/// What `/api/version` always answers, once `version_failures` is used up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FakeVersion {
+    Ollama,
+    /// A bare HTTP status, such as 401 from an authenticating gateway.
+    Status(u16),
+    /// HTTP 200 with an HTML page, as a proxy that answers every path.
+    Html,
+    /// Never answers.
+    Hang,
 }
 
 /// The final `/api/chat` line's own report, overriding the honest one.
@@ -56,6 +70,9 @@ pub struct FakeContextConfig {
     pub show: FakeShow,
     /// `/api/version` answers HTTP 503 this many times before it answers properly.
     pub version_failures: usize,
+    pub version: FakeVersion,
+    /// The `finish_reason` of the OpenAI-compatible stream.
+    pub openai_finish: &'static str,
     /// Splits the native stream into pieces of this many bytes.
     pub chunk_bytes: Option<usize>,
     /// Whether the last native line ends with a newline.
@@ -77,6 +94,8 @@ impl Default for FakeContextConfig {
             model_max: 40960,
             show: FakeShow::ModelMax,
             version_failures: 0,
+            version: FakeVersion::Ollama,
+            openai_finish: "stop",
             chunk_bytes: None,
             trailing_newline: true,
             native_tool_call: false,
@@ -179,7 +198,18 @@ async fn version(State(shared): State<Shared>) -> Response {
     if seen < shared.config.version_failures {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    Json(json!({"version": "0.9.0"})).into_response()
+    match shared.config.version {
+        FakeVersion::Ollama => Json(json!({"version": "0.9.0"})).into_response(),
+        FakeVersion::Status(status) => StatusCode::from_u16(status)
+            .expect("valid status")
+            .into_response(),
+        FakeVersion::Html => (
+            [(header::CONTENT_TYPE, "text/html")],
+            "<html><body>gateway</body></html>",
+        )
+            .into_response(),
+        FakeVersion::Hang => std::future::pending().await,
+    }
 }
 
 async fn show(State(shared): State<Shared>) -> Response {
@@ -191,6 +221,7 @@ async fn show(State(shared): State<Shared>) -> Response {
         .into_response(),
         FakeShow::Missing => StatusCode::NOT_FOUND.into_response(),
         FakeShow::NoContextLength => Json(json!({"model_info": {"general.architecture": "fake"}})).into_response(),
+        FakeShow::Hang => std::future::pending().await,
     }
 }
 
@@ -238,7 +269,7 @@ async fn openai_chat(State(shared): State<Shared>, Json(body): Json<Value>) -> R
         ),
         format!(
             "data: {}\n\n",
-            json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+            json!({"choices": [{"delta": {}, "finish_reason": shared.config.openai_finish}]})
         ),
         "data: [DONE]\n\n".to_owned(),
     ];

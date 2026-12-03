@@ -207,6 +207,12 @@ impl OpenAiCompatibleProvider {
     /// Ollama's `/api/show` `capabilities`; no evidence when the endpoint is not
     /// Ollama or does not list them.
     pub(crate) async fn ollama_capabilities(&self, model: &str) -> Result<ReportedCapabilities> {
+        tokio::time::timeout(self.metadata_timeout(), self.show_capabilities(model))
+            .await
+            .unwrap_or_else(|_| Ok(ReportedCapabilities::default()))
+    }
+
+    async fn show_capabilities(&self, model: &str) -> Result<ReportedCapabilities> {
         let none = ReportedCapabilities::default();
         let Some(url) = native_base(self.base_url()).and_then(|base| base.join("api/show").ok())
         else {

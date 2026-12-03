@@ -785,7 +785,15 @@ impl ChatParser {
                 .is_some_and(|value| !value.is_null())
             {
                 self.ended = true;
-                output.append(&mut self.take_tool_calls());
+                if choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
+                    self.tool_calls.clear();
+                    output.push(Err(HarnessError::ContextWindow(format!(
+                        "Model '{}' was cut off at the length limit (finish_reason 'length'), so the prompt may have been truncated or the answer is incomplete. Raise `llm.context_window` and the server's own context length if the model supports it, or continue in a new conversation.",
+                        self.model
+                    ))));
+                } else {
+                    output.append(&mut self.take_tool_calls());
+                }
             }
         }
         output

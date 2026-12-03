@@ -25,13 +25,17 @@ use crate::AppState;
 )]
 pub(super) async fn doctor(State(state): State<AppState>) -> Json<DoctorReport> {
     let restart_required = state.settings.get().1.restart_required;
-    let first_turn = state
+    let (first_turn, first_turn_error) = match state
         .conversation_service()
         .first_turn_request(state.llm_roles().model(LlmRole::Text))
         .await
-        .ok();
+    {
+        Ok(request) => (Some(request), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
     let options = DoctorOptions {
         first_turn,
+        first_turn_error,
         ..DoctorOptions::default()
     };
     let report = doctor::run(

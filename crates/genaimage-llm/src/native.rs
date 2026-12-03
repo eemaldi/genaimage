@@ -27,8 +27,8 @@ use serde_json::{json, Value};
 use tokio::time::Instant;
 
 use super::{
-    ollama, provider_error, read_limited_body, truncate, OpenAiCompatibleProvider,
-    MAX_PENDING_TOOL_CALLS, MAX_SSE_EVENT_BYTES, MAX_TOOL_ARGUMENT_BYTES,
+    map_request_error, ollama, provider_error, read_limited_body, truncate,
+    OpenAiCompatibleProvider, MAX_PENDING_TOOL_CALLS, MAX_SSE_EVENT_BYTES, MAX_TOOL_ARGUMENT_BYTES,
 };
 
 pub(crate) fn encode_request(request: &ChatRequest, num_ctx: u32) -> Result<Value> {
@@ -367,6 +367,7 @@ const MAX_SHOW_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// asked again on every request.
 const UNKNOWN_LIMIT_TTL: Duration = Duration::from_secs(30);
 const MAX_REMEMBERED_MODELS: usize = 64;
+pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the provider has learned about an Ollama endpoint. Only a positive
 /// detection and a definitive "not Ollama" answer are kept for good, so a
@@ -401,51 +402,63 @@ impl OpenAiCompatibleProvider {
         Ok(None)
     }
 
-    /// `true` for Ollama, `false` only for a definitive answer that the path
-    /// does not exist. Anything else is an error, not a verdict.
+    /// `true` for Ollama. `false` for a definitive answer that this is not
+    /// Ollama: a gateway or proxy that answers `/api/version` with a 2xx that is
+    /// not a version, or with a 4xx other than 408 and 429. A 5xx, 408, 429, a
+    /// timeout or a transport error is undecided and is an error, never a verdict.
     async fn probe_ollama(&self, origin: &Url) -> Result<bool> {
-        let response = self
-            .send(
-                self.request(
-                    &self.connection().await?.http,
-                    reqwest::Method::GET,
-                    origin.join("api/version").map_err(HarnessError::Url)?,
-                )
-                .header(reqwest::header::ACCEPT, "application/json"),
-            )
-            .await?;
-        let status = response.status();
-        if matches!(status.as_u16(), 404 | 405 | 501) {
-            return Ok(false);
-        }
         let undecided = |reason: String| {
             HarnessError::ContextWindow(format!(
                 "Could not tell whether {} is an Ollama server ({reason}), so its context window cannot be sized or guarded and nothing was sent. Try again; if the server stays unreliable, check it and `llm.base_url`.",
                 self.base_url
             ))
         };
-        if !status.is_success() {
-            return Err(undecided(format!(
-                "GET /api/version returned HTTP {status}"
-            )));
-        }
-        let body = read_limited_body(
-            response,
-            self.options.first_byte_timeout,
-            16 * 1024,
-            "Ollama version",
-            self.options.api_key.as_deref(),
-        )
-        .await?;
-        if serde_json::from_slice::<Value>(&body)
-            .is_ok_and(|value| value.get("version").is_some_and(Value::is_string))
-        {
-            Ok(true)
-        } else {
-            Err(undecided(
-                "GET /api/version did not return a version".into(),
+        let url = origin.join("api/version").map_err(HarnessError::Url)?;
+        let limit = self.metadata_timeout();
+        let fetched = tokio::time::timeout(limit, async {
+            let response = self
+                .request(&self.connection().await?.http, reqwest::Method::GET, url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|error| map_request_error(error, self.options.api_key.as_deref()))?;
+            let status = response.status();
+            if !status.is_success() {
+                return Ok((status, None));
+            }
+            let body = read_limited_body(
+                response,
+                limit,
+                16 * 1024,
+                "Ollama version",
+                self.options.api_key.as_deref(),
+            )
+            .await?;
+            Ok::<_, HarnessError>((status, Some(body)))
+        })
+        .await
+        .map_err(|_| {
+            undecided(format!(
+                "GET /api/version took longer than {} s",
+                limit.as_secs()
             ))
+        })??;
+        let (status, body) = fetched;
+        match body {
+            Some(body) => Ok(serde_json::from_slice::<Value>(&body)
+                .is_ok_and(|value| value.get("version").is_some_and(Value::is_string))),
+            None if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) => Ok(false),
+            None if status.as_u16() == 501 => Ok(false),
+            None => Err(undecided(format!(
+                "GET /api/version returned HTTP {status}"
+            ))),
         }
+    }
+
+    /// How long a metadata call (`/api/version`, `/api/show`) may take: it is
+    /// cheap, so it never waits for a full request timeout.
+    pub(crate) fn metadata_timeout(&self) -> Duration {
+        self.options.first_byte_timeout.min(METADATA_TIMEOUT)
     }
 
     /// The model's trained context length from `/api/show`; `None` when Ollama
@@ -476,24 +489,31 @@ impl OpenAiCompatibleProvider {
         Ok(limit)
     }
 
+    /// A hung `/api/show` is "unknown", not a reason to block the chat.
     async fn show_context_length(&self, origin: &Url, model: &str) -> Result<Option<u32>> {
+        tokio::time::timeout(self.metadata_timeout(), self.show_body(origin, model))
+            .await
+            .unwrap_or(Ok(None))
+    }
+
+    async fn show_body(&self, origin: &Url, model: &str) -> Result<Option<u32>> {
         let response = self
-            .send(
-                self.request(
-                    &self.connection().await?.http,
-                    reqwest::Method::POST,
-                    origin.join("api/show").map_err(HarnessError::Url)?,
-                )
-                .header(reqwest::header::ACCEPT, "application/json")
-                .json(&json!({ "model": model })),
+            .request(
+                &self.connection().await?.http,
+                reqwest::Method::POST,
+                origin.join("api/show").map_err(HarnessError::Url)?,
             )
-            .await?;
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&json!({ "model": model }))
+            .send()
+            .await
+            .map_err(|error| map_request_error(error, self.options.api_key.as_deref()))?;
         if !response.status().is_success() {
             return Ok(None);
         }
         let body = read_limited_body(
             response,
-            self.options.first_byte_timeout,
+            self.metadata_timeout(),
             MAX_SHOW_BODY_BYTES,
             "Ollama model details",
             self.options.api_key.as_deref(),

@@ -9,7 +9,8 @@ use genaimage_core::{
 };
 use genaimage_llm::{OpenAiCompatibleProvider, OpenAiCompatibleProviderOptions};
 use genaimage_test_support::{
-    FakeContextConfig, FakeContextLlmServer, FakeDone, FakeShow, FAKE_CONTEXT_MODEL, GARBLED, READY,
+    FakeContextConfig, FakeContextLlmServer, FakeDone, FakeShow, FakeVersion, FAKE_CONTEXT_MODEL,
+    GARBLED, READY,
 };
 use serde_json::json;
 
@@ -292,5 +293,111 @@ async fn a_native_tool_capability_error_is_a_capability_error() {
     assert!(
         matches!(&error, HarnessError::Configuration(message) if message.contains("tool-calling capability") && message.contains(FAKE_CONTEXT_MODEL)),
         "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_gateway_that_is_not_ollama_is_a_remembered_verdict_not_a_failure() {
+    for version in [
+        FakeVersion::Status(401),
+        FakeVersion::Status(403),
+        FakeVersion::Html,
+    ] {
+        let server = start(FakeContextConfig {
+            version,
+            ..Default::default()
+        })
+        .await;
+        let provider = provider(&server, Some(32768));
+        for _ in 0..2 {
+            assert_eq!(
+                reply(&provider, request_of(300)).await,
+                READY,
+                "{version:?}"
+            );
+        }
+        let requests = server.requests();
+        assert!(requests.iter().all(|request| request.endpoint == "openai"));
+        assert_eq!(server.version_requests(), 1, "{version:?} is remembered");
+    }
+}
+
+#[tokio::test]
+async fn a_throttled_or_failing_probe_stays_undecided() {
+    for status in [408, 429, 500, 502] {
+        let server = start(FakeContextConfig {
+            version: FakeVersion::Status(status),
+            ..Default::default()
+        })
+        .await;
+        let error = provider(&server, None)
+            .chat_stream(request_of(300))
+            .await
+            .err()
+            .expect("undecided");
+        assert!(
+            matches!(&error, HarnessError::ContextWindow(message) if message.contains(&status.to_string())),
+            "{status}: {error:?}"
+        );
+        assert!(server.requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn metadata_calls_are_capped_by_a_short_timeout() {
+    let hung_probe = start(FakeContextConfig {
+        version: FakeVersion::Hang,
+        ..Default::default()
+    })
+    .await;
+    let quick = |server: &FakeContextLlmServer| {
+        OpenAiCompatibleProvider::new(OpenAiCompatibleProviderOptions {
+            base_url: server.base_url(),
+            first_byte_timeout: Duration::from_millis(300),
+            idle_timeout: Duration::from_secs(2),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let started = std::time::Instant::now();
+    let error = quick(&hung_probe)
+        .chat_stream(request_of(300))
+        .await
+        .err()
+        .expect("undecided");
+    assert!(
+        matches!(&error, HarnessError::ContextWindow(message) if message.contains("took longer")),
+        "{error:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    let hung_show = start(FakeContextConfig {
+        show: FakeShow::Hang,
+        ..Default::default()
+    })
+    .await;
+    let provider = quick(&hung_show);
+    assert_eq!(
+        provider.context_window(FAKE_CONTEXT_MODEL).await.unwrap(),
+        ContextWindow::Sized {
+            max: 32768,
+            model_max: None
+        }
+    );
+    assert_eq!(reply(&provider, request_of(300)).await, READY);
+}
+
+#[tokio::test]
+async fn a_length_stop_on_the_openai_endpoint_is_an_error() {
+    let server = start(FakeContextConfig {
+        ollama: false,
+        openai_finish: "length",
+        ..Default::default()
+    })
+    .await;
+    let (_, _, failure) = collect(&provider(&server, None), request_of(300)).await;
+    assert!(
+        matches!(&failure, Some(HarnessError::ContextWindow(message)) if message.contains("length limit") && message.contains("llm.context_window")),
+        "{failure:?}"
     );
 }

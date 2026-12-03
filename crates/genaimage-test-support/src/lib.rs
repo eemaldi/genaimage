@@ -10,7 +10,7 @@ mod fake_llm;
 mod fake_ollama;
 pub use api_fixture::{install_contract_workflow, ApiFixture};
 pub use fake_context_llm::{
-    ContextRequest, FakeContextConfig, FakeContextLlmServer, FakeDone, FakeShow,
+    ContextRequest, FakeContextConfig, FakeContextLlmServer, FakeDone, FakeShow, FakeVersion,
     FAKE_CONTEXT_MODEL, GARBLED, READY,
 };
 pub use fake_llm::{FakeLlmEvent, FakeLlmScript, FakeLlmServer, FakeToolCallDelta};

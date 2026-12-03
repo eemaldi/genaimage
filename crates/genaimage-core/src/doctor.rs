@@ -151,6 +151,8 @@ pub struct DoctorOptions {
     /// The assistant's first-turn request, which `llm.context` sizes. Without
     /// it the check is skipped.
     pub first_turn: Option<ChatRequest>,
+    /// Why `first_turn` could not be built, reported by `llm.context`.
+    pub first_turn_error: Option<String>,
 }
 
 impl Default for DoctorOptions {
@@ -163,6 +165,7 @@ impl Default for DoctorOptions {
             disk_warning_bytes: 5 * 1024 * 1024 * 1024,
             disk_error_bytes: 512 * 1024 * 1024,
             first_turn: None,
+            first_turn_error: None,
         }
     }
 }
@@ -918,6 +921,7 @@ async fn llm_checks(
     let context = context_check(
         text.as_ref().ok(),
         options.first_turn.as_ref(),
+        options.first_turn_error.as_deref(),
         options.llm_deadline.saturating_sub(started.elapsed()),
         secret,
     )
@@ -949,9 +953,20 @@ async fn llm_checks(
 async fn context_check(
     text: Option<&LlmRoleBinding>,
     first_turn: Option<&ChatRequest>,
+    first_turn_error: Option<&str>,
     deadline: Duration,
     secret: Option<&str>,
 ) -> DoctorCheck {
+    if let (Some(_), None, Some(cause)) = (text, first_turn, first_turn_error) {
+        return DoctorCheck::error(
+            LLM_CONTEXT,
+            format!(
+                "The assistant's first turn could not be sized: {}",
+                clean(cause, secret)
+            ),
+            "Fix the assistant prompt files first (see the `assistant_prompts` check), then run `genaimage doctor` again.",
+        );
+    }
     let (Some(binding), Some(first_turn)) = (text, first_turn) else {
         return DoctorCheck::skipped(
             LLM_CONTEXT,
@@ -971,9 +986,14 @@ async fn context_check(
             )
         }
         Err(_) => {
+            let summary = if deadline.is_zero() {
+                format!("There was no time left in the LLM check budget to read the context window of '{model}'.")
+            } else {
+                format!("The context window for '{model}' could not be read within {} s.", deadline.as_secs_f64())
+            };
             return DoctorCheck::error(
                 LLM_CONTEXT,
-                format!("The context window for '{model}' could not be read within {} s.", deadline.as_secs_f64()),
+                summary,
                 "Check that the LLM server is responsive and run `genaimage doctor` again.",
             )
         }
@@ -1392,8 +1412,65 @@ fn ports_check(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::extensions::{ChatStream, LlmModel};
+    use crate::{async_trait, LlmProvider};
     use serde_json::json;
+
+    struct HangingWindow;
+
+    #[async_trait]
+    impl LlmProvider for HangingWindow {
+        async fn chat_stream(&self, _request: ChatRequest) -> crate::Result<ChatStream> {
+            unreachable!("the doctor never chats")
+        }
+
+        async fn list_models(&self) -> crate::Result<Vec<LlmModel>> {
+            Ok(vec![LlmModel {
+                id: "m".into(),
+                supports_tools: true,
+                supports_vision: false,
+            }])
+        }
+
+        async fn context_window(&self, _model: &str) -> crate::Result<ContextWindow> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_budget_is_not_reported_as_a_zero_second_wait() {
+        let config = crate::config::LlmConfig {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            text_model: "m".into(),
+            ..Default::default()
+        };
+        let roles = LlmRoles::new(&config, Some(Arc::new(HangingWindow)));
+        let binding = roles.text().await.unwrap();
+        let request = ChatRequest {
+            model: "m".into(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+        };
+        let exhausted =
+            context_check(Some(&binding), Some(&request), None, Duration::ZERO, None).await;
+        assert_eq!(exhausted.status, DoctorStatus::Error);
+        assert!(exhausted
+            .summary
+            .contains("no time left in the LLM check budget"));
+        assert!(!exhausted.summary.contains(" 0 s"));
+        let slow = context_check(
+            Some(&binding),
+            Some(&request),
+            None,
+            Duration::from_millis(20),
+            None,
+        )
+        .await;
+        assert!(slow.summary.contains("within 0.02 s"), "{}", slow.summary);
+    }
 
     #[test]
     fn versions_below_targeted_interrupt_warn_with_an_upgrade_fix() {

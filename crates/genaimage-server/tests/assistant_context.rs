@@ -344,3 +344,19 @@ async fn prompt_assist_and_suggestions_show_the_context_error_as_a_422() {
     assert!(llm.requests().is_empty());
     api.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_first_turn_that_cannot_be_built_is_reported_with_its_cause() {
+    let (api, _llm) = start(ollama(), None).await;
+    let assistant = api.core.config().data_dir().join("assistant");
+    std::fs::create_dir_all(&assistant).unwrap();
+    std::fs::write(assistant.join("prompts"), "not a directory").unwrap();
+    let (status, summary, fix) = context_check(&api).await;
+    assert_eq!(status, DoctorStatus::Error, "{summary}");
+    assert!(
+        summary.contains("could not be sized") && summary.contains("prompts"),
+        "{summary}"
+    );
+    assert!(fix.contains("assistant_prompts"), "{fix}");
+    api.shutdown().await;
+}

@@ -1105,9 +1105,13 @@ On an Ollama endpoint the provider chooses the native `/api/chat` over
 `/v1/chat/completions`, because only the native API takes `options.num_ctx`.
 The two share the same messages, tools and images; the native stream is
 newline-delimited JSON with whole tool calls. Detection (`/api/version`) is
-remembered only when it is positive or a definitive 404, 405 or 501; any other
-answer is an error naming the problem, never a verdict, so a transient failure
-cannot turn truncation protection off. The model's maximum (`/api/show`) is
+remembered when it is positive or a definitive "not Ollama" (a 2xx that is not a
+version, as from a gateway or proxy, or a 4xx other than 408 and 429, or 501);
+a 5xx, 408, 429, a timeout or a transport error is an error naming the problem,
+never a verdict, so a transient failure cannot turn truncation protection off.
+Both metadata calls are capped at five seconds, and a hung `/api/show` is an
+unknown maximum. The `/v1` stream treats `finish_reason` `length` like the native
+`done_reason`, as an error. The model's maximum (`/api/show`) is
 cached on success; when Ollama does not report one the window is reported as
 `Sized` with an unknown `model_max`, capped at 32768, the doctor warns, and the
 miss is remembered for 30 seconds. The sized window only grows, so the model is
