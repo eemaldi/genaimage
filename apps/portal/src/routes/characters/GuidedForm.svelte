@@ -457,7 +457,12 @@
         profileRevision: active.body.checkpoint_profile_revision,
         profileId: active.body.checkpoint_profile,
         origins: active.origins,
-        character: { id: characterId, specVersion: specVersion.version },
+        character: active.body.character
+          ? {
+              id: active.body.character.id,
+              specVersion: active.body.character.spec_version,
+            }
+          : undefined,
       },
     );
     if (!source) {

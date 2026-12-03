@@ -14,7 +14,7 @@ use std::{
 
 use serde::Serialize;
 use serde_json::Value;
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 use url::Url;
 
 use crate::{
@@ -852,6 +852,7 @@ async fn llm_checks(
             ),
         ];
     }
+    let started = Instant::now();
     let models = match timeout(options.llm_deadline, roles.refresh(true)).await {
         Ok(Ok(models)) => models,
         outcome => {
@@ -896,7 +897,8 @@ async fn llm_checks(
         if model.is_empty() {
             return (None, None);
         }
-        timeout(options.llm_deadline, roles.capability_evidence(model))
+        let remaining = options.llm_deadline.saturating_sub(started.elapsed());
+        timeout(remaining, roles.capability_evidence(model))
             .await
             .unwrap_or((None, None))
     };
@@ -976,7 +978,7 @@ fn role_check(
             format!("Model '{model}' reports no image input support."),
             format!("Set `{key}` to a vision-capable model, or, if '{model}' does accept images, declare it with `vision = true` under {table} in genaimage.toml."),
         ),
-        Ok(binding) if !is_vision && !binding.supports_tools() => DoctorCheck::warning(
+        Ok(binding) if !is_vision && (!binding.supports_tools() || tools == Some(false)) => DoctorCheck::warning(
             id,
             format!("Model '{model}' does not report tool-calling support."),
             format!("Assistant tools will be refused. Set `{key}` to a tool-capable model, or declare `tools = true` under {table} in genaimage.toml if it does support tools."),
