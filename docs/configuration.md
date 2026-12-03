@@ -64,8 +64,9 @@ Notes on individual keys:
     `/api/version`) chat goes through Ollama's native `/api/chat`, which unlike
     the OpenAI-compatible endpoint accepts `num_ctx`. With the setting unset,
     `num_ctx` is sized to each request, from 8192 upwards in powers of two, up
-    to the smaller of the model's trained maximum (`/api/show`) and 32768
-    tokens. It never shrinks again while the server runs, because Ollama reloads
+    to the smaller of the model's trained maximum (`/api/show`; if Ollama does
+    not report one it is unknown, only the cap applies and the doctor warns)
+    and 32768 tokens. It never shrinks again while the server runs, because Ollama reloads
     the model whenever `num_ctx` changes. With the setting set, that exact value
     is sent, and a value above the model's maximum is an error, not a clamp.
   - On any other server (llama.cpp, LM Studio) the window cannot be set per
@@ -76,7 +77,8 @@ Notes on individual keys:
   - A request needs its estimated size (a conservative three bytes per token,
     without a tokenizer) plus 2048 tokens reserved for the answer. One that
     does not fit is never sent: the chat shows an error naming this setting, and
-    the model, tools and prompt are left unchanged. The setting applies to both
+    the model, tools and prompt are left unchanged. The same text is stored
+    with the failed message, so a reloaded conversation shows it too. The setting applies to both
     the text and vision roles, so choose the smaller window if they differ.
   - Not yet implemented: smaller tool sets per conversation phase and
     compacting a long history. Until then a conversation that outgrows the

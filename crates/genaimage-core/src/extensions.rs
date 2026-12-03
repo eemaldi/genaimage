@@ -119,7 +119,7 @@ pub struct ReportedCapabilities {
 /// the model and capability before returning a stream.
 ///
 /// A request that [`crate::llm_context::required_tokens`] says cannot fit the
-/// context window must fail with an actionable [`HarnessError::Configuration`]
+/// context window must fail with an actionable [`HarnessError::ContextWindow`]
 /// rather than reach a server that would silently truncate it.
 ///
 /// Tool calls are proposals, not confirmation or permission to submit a run.
@@ -145,10 +145,13 @@ pub enum ContextWindow {
     Unknown,
     /// A window the provider was told or enforces.
     Fixed(u32),
-    /// The provider sizes the window to each request, up to `max` tokens.
-    /// `model_max` is whether `max` is the model's own maximum; when it is
-    /// not, the model's maximum is unknown and `max` is only a safety cap.
-    Sized { max: u32, model_max: bool },
+    /// The provider sizes the window to each request, up to `max` tokens: the
+    /// model's own maximum or a safety cap, whichever is lower. `model_max` is
+    /// the model's own maximum, `None` when it is unknown.
+    Sized {
+        max: u32,
+        model_max: Option<u32>,
+    },
 }
 
 /// How a client renders a confirmation. The protocol never differs: both tiers

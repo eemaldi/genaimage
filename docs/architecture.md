@@ -1096,15 +1096,26 @@ reports what the provider will use: `Unknown`, `Fixed` (the declared
 the assistant, prompt assist, suggestions and vision review alike, passes through
 the provider, which refuses one that cannot fit with `HarnessError::ContextWindow`
 before sending anything. The assistant's stream forwards that text verbatim as
-the terminal `error` event (other provider errors stay generic); it names
+the terminal `error` event (other provider errors stay generic), the failed
+message stores the same text so a reloaded conversation shows it, and prompt
+assist, workflow suggestions and vision review answer 422 with it; it names
 `llm.context_window` and holds no secret.
 
 On an Ollama endpoint the provider chooses the native `/api/chat` over
 `/v1/chat/completions`, because only the native API takes `options.num_ctx`.
 The two share the same messages, tools and images; the native stream is
-newline-delimited JSON with whole tool calls. Detection (`/api/version`) and the
-model's maximum (`/api/show`) are cached after the first success, and the sized
-window only grows, so the model is not reloaded between requests. The
+newline-delimited JSON with whole tool calls. Detection (`/api/version`) is
+remembered only when it is positive or a definitive 404, 405 or 501; any other
+answer is an error naming the problem, never a verdict, so a transient failure
+cannot turn truncation protection off. The model's maximum (`/api/show`) is
+cached on success; when Ollama does not report one the window is reported as
+`Sized` with an unknown `model_max`, capped at 32768, the doctor warns, and the
+miss is remembered for 30 seconds. The sized window only grows, so the model is
+not reloaded between requests. The native stream is also checked against its
+own signals: `done_reason` `length`, or evaluated plus generated tokens reaching
+`num_ctx`, ends it with a `ContextWindow` error instead of a normal completion,
+and tool calls are held until the stream is done so a failed stream leaves none
+behind. The
 `llm.context` doctor check compares the same estimate of
 `ConversationService::first_turn_request` with `context_window`, so it cannot
 disagree with the provider. The alternatives were left out for now: a smaller

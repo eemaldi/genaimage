@@ -989,7 +989,7 @@ async fn context_check(
             format!("The context window of '{model}' is unknown. {need} A server whose window is smaller truncates the prompt silently."),
             "Set `llm.context_window` to the context length your server loads the model with (for example `--ctx-size` in llama.cpp) and restart `genaimage serve`; GenAImage then refuses a request that cannot fit instead of letting the server truncate it. On Ollama, point `llm.base_url` at its `/v1` URL and the window is sized automatically.",
         ),
-        ContextWindow::Fixed(tokens) | ContextWindow::Sized { max: tokens } if required > tokens => {
+        ContextWindow::Fixed(tokens) | ContextWindow::Sized { max: tokens, .. } if required > tokens => {
             let configured = matches!(window, ContextWindow::Fixed(_));
             DoctorCheck::error(
                 LLM_CONTEXT,
@@ -1005,9 +1005,20 @@ async fn context_check(
             LLM_CONTEXT,
             format!("The context window of '{model}' is {tokens} tokens (llm.context_window) and holds the first turn. {need}"),
         ),
-        ContextWindow::Sized { max } => DoctorCheck::ok(
+        ContextWindow::Sized {
+            max,
+            model_max: None,
+        } => DoctorCheck::warning(
             LLM_CONTEXT,
-            format!("The context window of '{model}' is sized to each request (Ollama `num_ctx`), up to {max} tokens, and holds the first turn. {need}"),
+            format!("Ollama did not report a maximum context length for '{model}': the model maximum is unknown, so GenAImage caps the window it sizes at {max} tokens. It fits the first turn at that cap. {need}"),
+            "Check that Ollama knows the model (`ollama show <model>`), or set `llm.context_window` to a value you know the model supports, then restart `genaimage serve`.",
+        ),
+        ContextWindow::Sized {
+            max,
+            model_max: Some(limit),
+        } => DoctorCheck::ok(
+            LLM_CONTEXT,
+            format!("The context window of '{model}' is sized to each request (Ollama `num_ctx`), up to {max} tokens (the model supports {limit}), and holds the first turn. {need}"),
         ),
     }
 }

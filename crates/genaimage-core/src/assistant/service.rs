@@ -28,7 +28,7 @@ use super::{
     AssistantConversationListQuery, AssistantConversationPage, AssistantMessage,
     AssistantMessageStatus, AssistantToolConfirmation, AssistantToolConfirmationStatus,
     ConversationStore, NewAssistantConfirmation, NewAssistantConversation, NewAssistantMessage,
-    NewAssistantToolAudit, PromptTemplates, DEFAULT_SYSTEM_PROMPT, SYSTEM_PROMPT_TEMPLATE,
+    NewAssistantToolAudit, PromptTemplates, SYSTEM_PROMPT_TEMPLATE,
 };
 
 const STREAM_CHANNEL_CAPACITY: usize = 32;
@@ -234,14 +234,16 @@ impl ConversationService {
     }
 
     /// The request a new conversation sends before the user has typed anything:
-    /// the shipped system prompt and every registered tool schema. It writes
+    /// the system prompt in use and every registered tool schema. It writes
     /// nothing, so the doctor can size it.
-    pub fn first_turn_request(&self, model: &str) -> ChatRequest {
-        ChatRequest {
+    pub async fn first_turn_request(&self, model: &str) -> Result<ChatRequest> {
+        Ok(ChatRequest {
             model: model.to_owned(),
-            messages: vec![ChatMessage::System(DEFAULT_SYSTEM_PROMPT.to_owned())],
+            messages: vec![ChatMessage::System(
+                self.templates.peek(SYSTEM_PROMPT_TEMPLATE).await?,
+            )],
             tools: tool_definitions(&self.tools),
-        }
+        })
     }
 
     pub async fn create_conversation(&self, title: String) -> Result<AssistantConversation> {

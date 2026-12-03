@@ -3,8 +3,12 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use genaimage_core::assistant::suggest::{
-    suggest_workflows, DroppedSuggestion, SuggestionError, SuggestionRequest, WorkflowSuggestion,
+use genaimage_core::{
+    assistant::suggest::{
+        suggest_workflows, DroppedSuggestion, SuggestionError, SuggestionRequest,
+        WorkflowSuggestion,
+    },
+    HarnessError,
 };
 
 use crate::{AppState, Problem};
@@ -142,6 +146,11 @@ fn suggestion_problem(error: SuggestionError) -> Problem {
             StatusCode::BAD_GATEWAY,
             format!("The LLM returned malformed suggestion JSON: {detail}"),
             "Review the configured text model or the editable assistant/suggest.md template, then retry.",
+        ),
+        SuggestionError::Provider(HarnessError::ContextWindow(message)) => Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            message,
+            "Follow the fix named above, then retry the request.",
         ),
         SuggestionError::Provider(error) => Problem::new(
             StatusCode::BAD_GATEWAY,

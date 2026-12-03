@@ -317,10 +317,11 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 )
                 .await);
         }
-        if native.is_some() {
+        if let Some((_, num_ctx)) = &native {
             return Ok(native::decode_stream(
                 response,
                 model,
+                *num_ctx,
                 self.options.idle_timeout,
                 self.options.api_key.clone(),
             ));

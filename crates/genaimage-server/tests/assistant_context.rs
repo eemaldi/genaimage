@@ -11,16 +11,16 @@ use genaimage_test_support::{
     ContextRequest, FakeContextConfig, FakeContextLlmServer, FAKE_CONTEXT_MODEL, GARBLED, READY,
 };
 
-const OLLAMA: FakeContextConfig = FakeContextConfig {
-    ollama: true,
-    default_window: 4096,
-    model_max: 40960,
-};
-const PLAIN: FakeContextConfig = FakeContextConfig {
-    ollama: false,
-    default_window: 4096,
-    model_max: 4096,
-};
+fn ollama() -> FakeContextConfig {
+    FakeContextConfig::default()
+}
+
+fn plain() -> FakeContextConfig {
+    FakeContextConfig {
+        ollama: false,
+        ..Default::default()
+    }
+}
 
 async fn start(
     config: FakeContextConfig,
@@ -96,7 +96,7 @@ async fn context_check(api: &ApiHarness) -> (DoctorStatus, String, String) {
 
 #[tokio::test]
 async fn ollama_sizes_the_window_to_the_first_turn_instead_of_truncating() {
-    let (api, llm) = start(OLLAMA, None).await;
+    let (api, llm) = start(ollama(), None).await;
     let Reply::Text(text) = chat(&api, "Hello").await else {
         panic!("the first turn should succeed");
     };
@@ -114,11 +114,16 @@ async fn ollama_sizes_the_window_to_the_first_turn_instead_of_truncating() {
     assert_eq!(*endpoint, "native");
     assert!(*tools > 20, "the whole tool set is sent: {tools}");
     assert!(
-        *prompt_tokens > OLLAMA.default_window,
+        *prompt_tokens > ollama().default_window,
         "the first turn is larger than Ollama's default window: {prompt_tokens}"
     );
     assert!(!truncated);
-    assert!(num_ctx.unwrap() >= *prompt_tokens && num_ctx.unwrap() <= OLLAMA.model_max);
+    // The fake counts three bytes per token, the strictest realistic rate, so an
+    // estimator that under-estimates would leave no room for the reserved answer.
+    assert!(
+        num_ctx.unwrap() >= *prompt_tokens + genaimage_core::llm_context::OUTPUT_RESERVE_TOKENS
+            && num_ctx.unwrap() <= ollama().model_max
+    );
     let (status, summary, _) = context_check(&api).await;
     assert_eq!(status, DoctorStatus::Ok, "{summary}");
     api.shutdown().await;
@@ -126,7 +131,7 @@ async fn ollama_sizes_the_window_to_the_first_turn_instead_of_truncating() {
 
 #[tokio::test]
 async fn an_explicit_window_is_sent_to_ollama_as_num_ctx() {
-    let (api, llm) = start(OLLAMA, Some("12288")).await;
+    let (api, llm) = start(ollama(), Some("12288")).await;
     assert!(matches!(chat(&api, "Hello").await, Reply::Text(text) if text == READY));
     let requests = llm.requests();
     assert_eq!(requests[0].num_ctx, Some(12288));
@@ -136,13 +141,26 @@ async fn an_explicit_window_is_sent_to_ollama_as_num_ctx() {
 
 #[tokio::test]
 async fn a_window_too_small_for_the_first_turn_is_refused_before_anything_is_sent() {
-    let (api, llm) = start(OLLAMA, Some("4096")).await;
+    let (api, llm) = start(ollama(), Some("4096")).await;
     let Reply::Failed(error) = chat(&api, "Hello").await else {
         panic!("a request that cannot fit must fail");
     };
     assert!(error.contains("llm.context_window"), "{error}");
     assert!(error.contains("Nothing was sent"), "{error}");
     assert!(llm.requests().is_empty());
+    // A reloaded conversation keeps the same actionable text, not a generic one.
+    let listed: serde_json::Value = api.get_json("/api/v1/assistant/conversations").await;
+    let id = listed["conversations"][0]["id"].as_str().unwrap();
+    let detail: serde_json::Value = api
+        .get_json(&format!("/api/v1/assistant/conversations/{id}"))
+        .await;
+    let stored = detail["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|message| message["error"].as_str())
+        .expect("the failed turn is stored with its error");
+    assert!(stored.contains("llm.context_window"), "{stored}");
     let (status, summary, fix) = context_check(&api).await;
     assert_eq!(status, DoctorStatus::Error, "{summary}");
     assert!(fix.contains("llm.context_window"), "{fix}");
@@ -151,7 +169,7 @@ async fn a_window_too_small_for_the_first_turn_is_refused_before_anything_is_sen
 
 #[tokio::test]
 async fn a_window_above_the_models_maximum_is_an_error_not_a_clamp() {
-    let (api, llm) = start(OLLAMA, Some("65536")).await;
+    let (api, llm) = start(ollama(), Some("65536")).await;
     let Reply::Failed(error) = chat(&api, "Hello").await else {
         panic!("an impossible window must fail");
     };
@@ -164,7 +182,7 @@ async fn a_window_above_the_models_maximum_is_an_error_not_a_clamp() {
 
 #[tokio::test]
 async fn a_declared_window_guards_a_server_whose_context_cannot_be_set() {
-    let (api, llm) = start(PLAIN, Some("4096")).await;
+    let (api, llm) = start(plain(), Some("4096")).await;
     let Reply::Failed(error) = chat(&api, "Hello").await else {
         panic!("a request that cannot fit must fail");
     };
@@ -175,7 +193,7 @@ async fn a_declared_window_guards_a_server_whose_context_cannot_be_set() {
     let large = FakeContextConfig {
         default_window: 32768,
         model_max: 32768,
-        ..PLAIN
+        ..plain()
     };
     let (api, llm) = start(large, Some("32768")).await;
     assert!(matches!(chat(&api, "Hello").await, Reply::Text(text) if text == READY));
@@ -189,7 +207,7 @@ async fn a_declared_window_guards_a_server_whose_context_cannot_be_set() {
 
 #[tokio::test]
 async fn an_unknown_window_is_reported_by_the_doctor_never_guessed() {
-    let (api, llm) = start(PLAIN, None).await;
+    let (api, llm) = start(plain(), None).await;
     let (status, summary, fix) = context_check(&api).await;
     assert_eq!(status, DoctorStatus::Warning, "{summary}");
     assert!(summary.contains("unknown"), "{summary}");
@@ -249,5 +267,80 @@ async fn live_ollama_first_turn_gets_a_window_that_holds_it() {
         window >= 8192,
         "Ollama loaded the model with {window} tokens"
     );
+    api.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unknown_model_maximum_is_a_doctor_warning_not_an_ok() {
+    let config = FakeContextConfig {
+        show: genaimage_test_support::FakeShow::Missing,
+        ..ollama()
+    };
+    let (api, llm) = start(config, None).await;
+    let (status, summary, fix) = context_check(&api).await;
+    assert_eq!(status, DoctorStatus::Warning, "{summary}");
+    assert!(
+        summary.contains("maximum is unknown") && summary.contains("32768"),
+        "{summary}"
+    );
+    assert!(fix.contains("llm.context_window"), "{fix}");
+    assert!(matches!(chat(&api, "Hello").await, Reply::Text(text) if text == READY));
+    assert!(llm.requests().iter().all(|request| !request.truncated));
+    api.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_doctor_sizes_the_system_prompt_in_use_not_the_shipped_one() {
+    let (api, _llm) = start(ollama(), None).await;
+    let (status, summary, _) = context_check(&api).await;
+    assert_eq!(status, DoctorStatus::Ok, "{summary}");
+    let prompts = api
+        .core
+        .config()
+        .data_dir()
+        .join("assistant")
+        .join("prompts");
+    std::fs::create_dir_all(&prompts).unwrap();
+    std::fs::write(prompts.join("system.md"), "You are terse. ".repeat(9_000)).unwrap();
+    let (status, summary, fix) = context_check(&api).await;
+    assert_eq!(status, DoctorStatus::Error, "{summary}");
+    assert!(
+        fix.contains("llm.context_window") || fix.contains("llm.text_model"),
+        "{fix}"
+    );
+    // The doctor wrote nothing over the edited prompt.
+    assert!(std::fs::read_to_string(prompts.join("system.md"))
+        .unwrap()
+        .starts_with("You are terse."));
+    api.shutdown().await;
+}
+
+async fn problem_detail(response: reqwest::Response) -> String {
+    assert_eq!(response.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+    let problem: serde_json::Value = response.json().await.unwrap();
+    problem["detail"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn prompt_assist_and_suggestions_show_the_context_error_as_a_422() {
+    let (api, llm) = start(plain(), Some("2048")).await;
+    common::install_workflow(&api);
+    let assist = api
+        .request(reqwest::Method::POST, "/api/v1/assistant/prompt")
+        .json(&serde_json::json!({"mode": "expand", "prompt": "a lighthouse"}))
+        .send()
+        .await
+        .unwrap();
+    let detail = problem_detail(assist).await;
+    assert!(detail.contains("llm.context_window"), "{detail}");
+    let suggest = api
+        .request(reqwest::Method::POST, "/api/v1/assistant/suggest")
+        .json(&serde_json::json!({"intent": "a portrait"}))
+        .send()
+        .await
+        .unwrap();
+    let detail = problem_detail(suggest).await;
+    assert!(detail.contains("llm.context_window"), "{detail}");
+    assert!(llm.requests().is_empty());
     api.shutdown().await;
 }

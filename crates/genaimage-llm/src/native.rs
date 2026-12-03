@@ -6,7 +6,10 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 
@@ -21,10 +24,11 @@ use genaimage_core::{
 };
 use reqwest::{Response, Url};
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 use super::{
     ollama, provider_error, read_limited_body, truncate, OpenAiCompatibleProvider,
-    MAX_SSE_EVENT_BYTES, MAX_TOOL_ARGUMENT_BYTES,
+    MAX_PENDING_TOOL_CALLS, MAX_SSE_EVENT_BYTES, MAX_TOOL_ARGUMENT_BYTES,
 };
 
 pub(crate) fn encode_request(request: &ChatRequest, num_ctx: u32) -> Result<Value> {
@@ -122,6 +126,7 @@ struct State {
 pub(crate) fn decode_stream(
     response: Response,
     model: String,
+    num_ctx: u32,
     idle_timeout: Duration,
     api_key: Option<String>,
 ) -> ChatStream {
@@ -129,11 +134,7 @@ pub(crate) fn decode_stream(
         response,
         buffer: Vec::new(),
         pending: VecDeque::new(),
-        parser: Parser {
-            model,
-            api_key,
-            ended: false,
-        },
+        parser: Parser::new(model, num_ctx, api_key),
         idle_timeout,
     };
     Box::pin(stream::unfold(Some(state), |state| async move {
@@ -185,13 +186,28 @@ pub(crate) fn decode_stream(
 
 struct Parser {
     model: String,
+    num_ctx: u32,
     api_key: Option<String>,
+    /// Tool calls are held until the stream completes, as `/v1` does, so a
+    /// failed stream leaves no dangling call in the history.
+    calls: Vec<ToolCall>,
     ended: bool,
 }
 
 impl Parser {
+    fn new(model: String, num_ctx: u32, api_key: Option<String>) -> Self {
+        Self {
+            model,
+            num_ctx,
+            api_key,
+            calls: Vec::new(),
+            ended: false,
+        }
+    }
+
     fn fail(&mut self, message: impl Into<String>) -> HarnessError {
         self.ended = true;
+        self.calls.clear();
         provider_error(
             format!(
                 "malformed Ollama stream for model '{}': {}",
@@ -202,9 +218,28 @@ impl Parser {
         )
     }
 
+    /// The stream reports that the window was exhausted. Whatever was streamed
+    /// may rest on a truncated prompt, so it is never a normal completion.
+    fn window_exhausted(&mut self, evidence: String) -> HarnessError {
+        self.ended = true;
+        self.calls.clear();
+        HarnessError::ContextWindow(format!(
+            "Ollama reports that model '{}' used its whole {}-token context window ({evidence}), so the prompt may have been truncated or the answer cut short. Raise `llm.context_window` if the model supports it, or continue in a new conversation.",
+            self.model, self.num_ctx
+        ))
+    }
+
     fn line(&mut self, line: &[u8]) -> Vec<Result<ChatDelta>> {
+        if self.ended {
+            return Vec::new();
+        }
+        if line.len() > MAX_SSE_EVENT_BYTES + 1 {
+            return vec![Err(self.fail(format!(
+                "a stream line exceeds the {MAX_SSE_EVENT_BYTES} byte limit"
+            )))];
+        }
         let line = line.trim_ascii();
-        if line.is_empty() || self.ended {
+        if line.is_empty() {
             return Vec::new();
         }
         let chunk: Value = match serde_json::from_slice(line) {
@@ -213,6 +248,7 @@ impl Parser {
         };
         if let Some(error) = chunk.get("error").and_then(Value::as_str) {
             self.ended = true;
+            self.calls.clear();
             return vec![Err(provider_error(
                 format!(
                     "Ollama reported an error for model '{}': {}",
@@ -238,16 +274,39 @@ impl Parser {
                 .flatten()
             {
                 match self.tool_call(call) {
-                    Ok(call) => output.push(Ok(ChatDelta::ToolCall(call))),
+                    Ok(call) => self.calls.push(call),
                     Err(error) => {
                         output.push(Err(error));
                         return output;
                     }
                 }
             }
+            if self.calls.len() > MAX_PENDING_TOOL_CALLS {
+                output.push(Err(self.fail(format!(
+                    "more than {MAX_PENDING_TOOL_CALLS} tool calls in one reply"
+                ))));
+                return output;
+            }
         }
         if chunk.get("done").and_then(Value::as_bool) == Some(true) {
             self.ended = true;
+            let count = |key| chunk.get(key).and_then(Value::as_u64).unwrap_or(0);
+            let used = count("prompt_eval_count").saturating_add(count("eval_count"));
+            if chunk.get("done_reason").and_then(Value::as_str) == Some("length") {
+                output.push(Err(
+                    self.window_exhausted("done_reason is 'length'".to_owned())
+                ));
+            } else if used >= u64::from(self.num_ctx) {
+                output.push(Err(
+                    self.window_exhausted(format!("{used} tokens evaluated and generated"))
+                ));
+            } else {
+                output.extend(
+                    std::mem::take(&mut self.calls)
+                        .into_iter()
+                        .map(|call| Ok(ChatDelta::ToolCall(call))),
+                );
+            }
         }
         output
     }
@@ -260,13 +319,22 @@ impl Parser {
             .filter(|name| !name.is_empty())
             .ok_or_else(|| self.fail("a tool call has no function name"))?;
         let arguments = match function.and_then(|function| function.get("arguments")) {
+            None | Some(Value::Null) => json!({}),
             Some(Value::String(text)) => serde_json::from_str(text).map_err(|error| {
                 self.fail(format!(
                     "tool call '{name}' has invalid JSON arguments ({error})"
                 ))
             })?,
             Some(arguments) => arguments.clone(),
-            None => json!({}),
+        };
+        let arguments = match arguments {
+            Value::Null => json!({}),
+            Value::Object(_) => arguments,
+            _ => {
+                return Err(self.fail(format!(
+                    "tool call '{name}' arguments are not a JSON object"
+                )))
+            }
         };
         if arguments.to_string().len() > MAX_TOOL_ARGUMENT_BYTES {
             return Err(self.fail(format!(
@@ -295,30 +363,47 @@ const AUTO_CONTEXT_CAP: u32 = 32_768;
 const AUTO_CONTEXT_FLOOR: u32 = 8_192;
 const MAX_SHOW_BODY_BYTES: usize = 4 * 1024 * 1024;
 
-/// What the provider has learned about an Ollama endpoint. Only successes are
-/// cached, so a transient failure is retried.
+/// How long a model's unknown maximum is remembered, so `/api/show` is not
+/// asked again on every request.
+const UNKNOWN_LIMIT_TTL: Duration = Duration::from_secs(30);
+const MAX_REMEMBERED_MODELS: usize = 64;
+
+/// What the provider has learned about an Ollama endpoint. Only a positive
+/// detection and a definitive "not Ollama" answer are kept for good, so a
+/// transient failure never turns truncation protection off.
 #[derive(Default)]
 pub(crate) struct OllamaState {
-    native: tokio::sync::OnceCell<Option<Url>>,
+    origin: tokio::sync::OnceCell<Url>,
+    not_ollama: AtomicBool,
     limits: Mutex<HashMap<String, u32>>,
+    unknown_limits: Mutex<HashMap<String, Instant>>,
     sent: Mutex<HashMap<String, u32>>,
 }
 
 impl OpenAiCompatibleProvider {
-    /// The native API origin when the endpoint answers `/api/version`.
+    /// The native API origin when the endpoint is Ollama. `None` means it is
+    /// not, or that no native API can be derived from `llm.base_url`.
     async fn ollama_origin(&self) -> Result<Option<&Url>> {
-        let origin = self
-            .ollama
-            .native
-            .get_or_try_init(|| self.probe_ollama())
-            .await?;
-        Ok(origin.as_ref())
-    }
-
-    async fn probe_ollama(&self) -> Result<Option<Url>> {
+        if let Some(origin) = self.ollama.origin.get() {
+            return Ok(Some(origin));
+        }
+        if self.ollama.not_ollama.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let Some(origin) = ollama::native_base(&self.base_url) else {
             return Ok(None);
         };
+        if self.probe_ollama(&origin).await? {
+            let _ = self.ollama.origin.set(origin);
+            return Ok(self.ollama.origin.get());
+        }
+        self.ollama.not_ollama.store(true, Ordering::Relaxed);
+        Ok(None)
+    }
+
+    /// `true` for Ollama, `false` only for a definitive answer that the path
+    /// does not exist. Anything else is an error, not a verdict.
+    async fn probe_ollama(&self, origin: &Url) -> Result<bool> {
         let response = self
             .send(
                 self.request(
@@ -329,8 +414,20 @@ impl OpenAiCompatibleProvider {
                 .header(reqwest::header::ACCEPT, "application/json"),
             )
             .await?;
-        if !response.status().is_success() {
-            return Ok(None);
+        let status = response.status();
+        if matches!(status.as_u16(), 404 | 405 | 501) {
+            return Ok(false);
+        }
+        let undecided = |reason: String| {
+            HarnessError::ContextWindow(format!(
+                "Could not tell whether {} is an Ollama server ({reason}), so its context window cannot be sized or guarded and nothing was sent. Try again; if the server stays unreliable, check it and `llm.base_url`.",
+                self.base_url
+            ))
+        };
+        if !status.is_success() {
+            return Err(undecided(format!(
+                "GET /api/version returned HTTP {status}"
+            )));
         }
         let body = read_limited_body(
             response,
@@ -340,16 +437,46 @@ impl OpenAiCompatibleProvider {
             self.options.api_key.as_deref(),
         )
         .await?;
-        Ok(serde_json::from_slice::<Value>(&body)
+        if serde_json::from_slice::<Value>(&body)
             .is_ok_and(|value| value.get("version").is_some_and(Value::is_string))
-            .then_some(origin))
+        {
+            Ok(true)
+        } else {
+            Err(undecided(
+                "GET /api/version did not return a version".into(),
+            ))
+        }
     }
 
-    /// The model's trained context length from `/api/show`, when Ollama knows it.
+    /// The model's trained context length from `/api/show`; `None` when Ollama
+    /// does not say, which is remembered briefly.
     async fn ollama_model_limit(&self, origin: &Url, model: &str) -> Result<Option<u32>> {
         if let Some(limit) = lock(&self.ollama.limits).get(model) {
             return Ok(Some(*limit));
         }
+        if lock(&self.ollama.unknown_limits)
+            .get(model)
+            .is_some_and(|at| at.elapsed() < UNKNOWN_LIMIT_TTL)
+        {
+            return Ok(None);
+        }
+        let limit = self.show_context_length(origin, model).await?;
+        match limit {
+            Some(limit) => {
+                lock(&self.ollama.limits).insert(model.to_owned(), limit);
+            }
+            None => {
+                let mut unknown = lock(&self.ollama.unknown_limits);
+                if unknown.len() >= MAX_REMEMBERED_MODELS {
+                    unknown.clear();
+                }
+                unknown.insert(model.to_owned(), Instant::now());
+            }
+        }
+        Ok(limit)
+    }
+
+    async fn show_context_length(&self, origin: &Url, model: &str) -> Result<Option<u32>> {
         let response = self
             .send(
                 self.request(
@@ -372,7 +499,7 @@ impl OpenAiCompatibleProvider {
             self.options.api_key.as_deref(),
         )
         .await?;
-        let limit = serde_json::from_slice::<Value>(&body)
+        Ok(serde_json::from_slice::<Value>(&body)
             .ok()
             .and_then(|value| {
                 value
@@ -383,11 +510,7 @@ impl OpenAiCompatibleProvider {
                     .1
                     .as_u64()
             })
-            .and_then(|limit| u32::try_from(limit).ok());
-        if let Some(limit) = limit {
-            lock(&self.ollama.limits).insert(model.to_owned(), limit);
-        }
-        Ok(limit)
+            .and_then(|limit| u32::try_from(limit).ok()))
     }
 
     pub(crate) async fn resolve_context_window(&self, model: &str) -> Result<ContextWindow> {
@@ -399,12 +522,17 @@ impl OpenAiCompatibleProvider {
         match (configured, limit) {
             (Some(window), Some(limit)) if window > limit => {
                 Err(HarnessError::ContextWindow(format!(
-                    "llm.context_window is {window} tokens but model '{model}' supports at most {limit}. Lower `llm.context_window` to {limit} or less."
+                    "llm.context_window is {window} tokens but model '{model}' supports at most {limit}, and the setting applies to every role that uses it. Lower `llm.context_window` to {limit} or less."
                 )))
             }
             (Some(window), _) => Ok(ContextWindow::Fixed(window)),
-            (None, limit) => Ok(ContextWindow::Sized {
-                max: limit.map_or(AUTO_CONTEXT_CAP, |limit| limit.min(AUTO_CONTEXT_CAP)),
+            (None, Some(limit)) => Ok(ContextWindow::Sized {
+                max: limit.min(AUTO_CONTEXT_CAP),
+                model_max: Some(limit),
+            }),
+            (None, None) => Ok(ContextWindow::Sized {
+                max: AUTO_CONTEXT_CAP,
+                model_max: None,
             }),
         }
     }
@@ -414,21 +542,18 @@ impl OpenAiCompatibleProvider {
     pub(crate) async fn native_plan(&self, request: &ChatRequest) -> Result<Option<(Url, u32)>> {
         let window = self.resolve_context_window(&request.model).await?;
         let required = required_tokens(request);
-        let (num_ctx, configured) = match window {
+        let (num_ctx, ceiling, configured) = match window {
             ContextWindow::Unknown => return Ok(None),
-            ContextWindow::Fixed(window) => (window, true),
-            ContextWindow::Sized { max } => (
+            ContextWindow::Fixed(window) => (window, window, true),
+            ContextWindow::Sized { max, .. } => (
                 required
                     .checked_next_power_of_two()
                     .unwrap_or(max)
                     .max(AUTO_CONTEXT_FLOOR)
                     .min(max),
+                max,
                 false,
             ),
-        };
-        let ceiling = match window {
-            ContextWindow::Sized { max } => max,
-            _ => num_ctx,
         };
         if required > ceiling {
             return Err(overflow_error(
@@ -446,7 +571,7 @@ impl OpenAiCompatibleProvider {
         } else {
             let mut sent = lock(&self.ollama.sent);
             let entry = sent.entry(request.model.clone()).or_insert(num_ctx);
-            *entry = (*entry).max(num_ctx);
+            *entry = (*entry).max(num_ctx).min(ceiling);
             *entry
         };
         Ok(Some((origin.clone(), num_ctx)))
@@ -464,15 +589,19 @@ mod tests {
     use super::*;
 
     fn parser() -> Parser {
-        Parser {
-            model: "m".into(),
-            api_key: Some("sk-secret".into()),
-            ended: false,
-        }
+        Parser::new("m".into(), 8192, Some("sk-secret".into()))
+    }
+
+    fn call_line(arguments: &str) -> String {
+        format!(
+            r#"{{"message":{{"tool_calls":[{{"function":{{"name":"read","arguments":{arguments}}}}}]}},"done":false}}"#
+        )
     }
 
     #[test]
     fn a_request_carries_num_ctx_tools_images_and_tool_names() {
+        let arguments: Value =
+            serde_json::from_str(r#"{"n":2.0,"seed":18446744073709551615}"#).unwrap();
         let request = ChatRequest {
             model: "m".into(),
             messages: vec![
@@ -489,7 +618,7 @@ mod tests {
                     tool_calls: vec![ToolCall {
                         id: "c1".into(),
                         name: "read".into(),
-                        arguments: json!({"n": 2.0}),
+                        arguments,
                     }],
                 },
                 ChatMessage::Tool {
@@ -507,12 +636,12 @@ mod tests {
         assert_eq!(body["options"]["num_ctx"], 8192);
         assert_eq!(body["stream"], true);
         assert_eq!(body["messages"][1]["images"][0], "AQID");
-        assert_eq!(
-            body["messages"][2]["tool_calls"][0]["function"]["arguments"]["n"],
-            2.0
-        );
         assert_eq!(body["messages"][3]["tool_name"], "read");
         assert_eq!(body["tools"][0]["function"]["name"], "read");
+        let sent =
+            serde_json::to_string(&body["messages"][2]["tool_calls"][0]["function"]["arguments"])
+                .unwrap();
+        assert_eq!(sent, r#"{"n":2.0,"seed":18446744073709551615}"#);
     }
 
     #[test]
@@ -529,32 +658,79 @@ mod tests {
     }
 
     #[test]
-    fn text_tool_calls_and_done_are_decoded() {
+    fn text_streams_at_once_and_tool_calls_wait_for_done() {
         let mut parser = parser();
         let text = parser.line(br#"{"message":{"content":"hi"},"done":false}"#);
         assert!(matches!(&text[..], [Ok(ChatDelta::Text(text))] if text == "hi"));
-        let call = parser.line(
-            br#"{"message":{"content":"","tool_calls":[{"id":"x","function":{"name":"read","arguments":{"n":1}}}]},"done":false}"#,
-        );
+        let held = parser.line(call_line(r#"{"n":1}"#).as_bytes());
+        assert!(held.is_empty(), "a call is held until the stream completes");
+        let done = parser
+            .line(br#"{"done":true,"done_reason":"stop","prompt_eval_count":10,"eval_count":5}"#);
         assert!(
-            matches!(&call[..], [Ok(ChatDelta::ToolCall(call))] if call.id == "x" && call.name == "read" && call.arguments["n"] == 1)
+            matches!(&done[..], [Ok(ChatDelta::ToolCall(call))] if call.name == "read" && call.arguments["n"] == 1)
         );
-        assert!(!parser.ended);
-        assert!(parser.line(br#"{"done":true}"#).is_empty());
         assert!(parser.ended);
+    }
+
+    #[test]
+    fn a_stream_that_fails_leaves_no_call_behind() {
+        let mut parser = parser();
+        assert!(parser.line(call_line("{}").as_bytes()).is_empty());
+        let failed = parser.line(b"not json");
+        assert!(matches!(&failed[..], [Err(_)]));
+        assert!(parser.calls.is_empty() && parser.ended);
     }
 
     #[test]
     fn a_missing_call_id_is_generated_and_string_arguments_are_parsed() {
         let mut parser = parser();
-        let call = parser.line(
-            br#"{"message":{"tool_calls":[{"function":{"name":"read","arguments":"{\"n\":3}"}}]}}"#,
-        );
-        let [Ok(ChatDelta::ToolCall(call))] = &call[..] else {
-            panic!("{call:?}");
+        parser.line(call_line(r#""{\"n\":3}""#).as_bytes());
+        let done = parser.line(br#"{"done":true}"#);
+        let [Ok(ChatDelta::ToolCall(call))] = &done[..] else {
+            panic!("{done:?}");
         };
         assert!(call.id.starts_with("call_"));
         assert_eq!(call.arguments["n"], 3);
+    }
+
+    #[test]
+    fn arguments_must_be_an_object_and_null_means_none() {
+        for bad in ["[1]", "3", r#""text""#, "true"] {
+            let mut parser = parser();
+            assert!(
+                matches!(&parser.line(call_line(bad).as_bytes())[..], [Err(_)]),
+                "{bad}"
+            );
+        }
+        let mut parser = parser();
+        parser.line(call_line("null").as_bytes());
+        let done = parser.line(br#"{"done":true}"#);
+        assert!(
+            matches!(&done[..], [Ok(ChatDelta::ToolCall(call))] if call.arguments == json!({}))
+        );
+    }
+
+    #[test]
+    fn a_length_stop_or_a_full_window_is_never_a_completion() {
+        for done in [
+            r#"{"done":true,"done_reason":"length"}"#,
+            r#"{"done":true,"done_reason":"stop","prompt_eval_count":8000,"eval_count":192}"#,
+            r#"{"done":true,"done_reason":"stop","prompt_eval_count":9000,"eval_count":1}"#,
+        ] {
+            let mut parser = parser();
+            parser.line(call_line("{}").as_bytes());
+            let output = parser.line(done.as_bytes());
+            assert!(
+                matches!(&output[..], [Err(HarnessError::ContextWindow(message))] if message.contains("8192") && message.contains("llm.context_window")),
+                "{done}: {output:?}"
+            );
+            assert!(parser.ended && parser.calls.is_empty());
+        }
+        let mut honest = parser();
+        let output = honest.line(
+            br#"{"done":true,"done_reason":"stop","prompt_eval_count":5000,"eval_count":100}"#,
+        );
+        assert!(output.is_empty() && honest.ended);
     }
 
     #[test]
@@ -571,5 +747,14 @@ mod tests {
             &nameless.line(br#"{"message":{"tool_calls":[{"function":{}}]}}"#)[..],
             [Err(_)]
         ));
+    }
+
+    #[test]
+    fn every_line_is_capped_even_when_a_newline_follows() {
+        let mut parser = parser();
+        let mut line = vec![b' '; MAX_SSE_EVENT_BYTES + 2];
+        line.push(b'\n');
+        assert!(matches!(&parser.line(&line)[..], [Err(_)]));
+        assert!(parser.ended);
     }
 }
