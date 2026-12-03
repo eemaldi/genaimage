@@ -46,8 +46,8 @@
 
 <h2>Linked runs</h2>
 <p>
-  Runs submitted with this character. Variation batches carry no character link,
-  so they appear in <a href="#/jobs">Jobs</a> instead.
+  Runs submitted with this character, including its linked variation batches.
+  Older unlinked batches appear in <a href="#/jobs">Jobs</a>.
 </p>
 {#if problem}<ProblemDetails {problem} />{/if}
 {#if loading && !runs.length}<p role="status">Loading runs…</p>{/if}

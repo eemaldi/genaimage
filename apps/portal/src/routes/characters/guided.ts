@@ -182,6 +182,8 @@ export type VariationSource = {
   /** What the seed column is: the browser draws every seed. */
   seedSource: string;
   layout?: string;
+  /** The character spec version the variations are linked to. */
+  character?: { id: string; specVersion: number };
   profile?: { id: string; label: string; revision: string; unused?: boolean };
   /** A run records its effective values, not the layout or profile that set them. */
   recordedOnly?: boolean;
@@ -197,8 +199,8 @@ export const seedParameterOf = (workflow: Workflow) => {
 };
 
 /**
- * Batches take no checkpoint profile, so the reviewed profile values become
- * explicit values, which the preview then shows item by item.
+ * The reviewed profile values also become explicit values, which the preview
+ * then shows item by item, and the batch carries the profile link as well.
  */
 export function variationSourceFromReview(
   workflow: Workflow,
@@ -210,6 +212,7 @@ export function variationSourceFromReview(
     /** The profile the review selected, even when none of its values end up used. */
     profileId?: string | null;
     origins?: Readonly<Record<string, string>>;
+    character?: VariationSource['character'];
   } = {},
 ): VariationSource | undefined {
   const seedParameter = seedParameterOf(workflow);
@@ -259,6 +262,7 @@ export function variationSourceFromReview(
     ...(preset
       ? { layout: workflow.preset_info?.[preset]?.label?.trim() || preset }
       : {}),
+    ...(context.character ? { character: context.character } : {}),
     ...(profile ? { profile } : {}),
   };
 }
@@ -273,6 +277,7 @@ export function variationSourceFromRun(
     workflow_id: string;
     workflow_revision?: string | null;
     parameters: unknown;
+    character?: { id: string; spec_version: number } | null;
   },
   workflow: Workflow,
 ): VaryResult {
@@ -328,6 +333,14 @@ export function variationSourceFromRun(
       ),
       unrecordedSource: 'Workflow default (not recorded by the run)',
       seedSource,
+      ...(run.character
+        ? {
+            character: {
+              id: run.character.id,
+              specVersion: run.character.spec_version,
+            },
+          }
+        : {}),
       recordedOnly: true,
     },
   };
@@ -363,5 +376,19 @@ export function buildBatchBody(
       seeds: { parameter: source.seedParameter.name, values: [...seeds] },
     },
     max_items: seeds.length,
+    ...(source.character
+      ? {
+          character: {
+            id: source.character.id,
+            spec_version: source.character.specVersion,
+          },
+        }
+      : {}),
+    ...(source.profile && source.profile.revision !== 'unknown'
+      ? {
+          checkpoint_profile: source.profile.id,
+          checkpoint_profile_revision: source.profile.revision,
+        }
+      : {}),
   });
 }

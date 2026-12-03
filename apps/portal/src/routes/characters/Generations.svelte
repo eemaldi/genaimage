@@ -93,7 +93,7 @@
           key: String(item.index),
           label: `Variation ${item.index + 1}`,
           runId: item.run_id,
-          unlinked: true,
+          unlinked: batch?.character?.id !== characterId,
           status: item.run_status,
           error:
             item.error ??
