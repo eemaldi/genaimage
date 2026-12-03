@@ -213,14 +213,9 @@ async fn probe_llm(
         let models = if uses_active_config {
             active.refresh(true).await?
         } else {
-            let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleProviderOptions {
-                base_url: config.base_url.clone(),
-                api_key: config.api_key.clone(),
-                allowed_hosts: config.allowed_hosts.clone(),
-                connect_timeout: Duration::from_secs(config.connect_timeout_secs),
-                first_byte_timeout: Duration::from_secs(config.request_timeout_secs),
-                idle_timeout: Duration::from_secs(config.idle_timeout_secs),
-            })?;
+            let provider = OpenAiCompatibleProvider::new(
+                OpenAiCompatibleProviderOptions::from_config(config),
+            )?;
             let provider: Arc<dyn LlmProvider> = Arc::new(provider);
             provider.list_models().await?
         };

@@ -1729,7 +1729,8 @@ export interface components {
             /**
              * @description Stable identifier, one of `server`, `config`, `comfyui.reachable`,
              *     `comfyui.version`, `comfyui.object_info`, `workflows.nodes`,
-             *     `packs.requirements`, `llm.reachable`, `llm.text`, `llm.vision`, `gpu`, `disk`, `ports`, `event_sinks` and `assistant_prompts`.
+             *     `packs.requirements`, `llm.reachable`, `llm.text`, `llm.vision`, `llm.context`, `gpu`,
+             *     `disk`, `ports`, `event_sinks` and `assistant_prompts`.
              */
             id: string;
             /** @description Bounded detail lines, such as missing node classes per workflow. */

@@ -10,6 +10,7 @@ pub mod event;
 mod exact_number;
 pub mod extensions;
 pub mod image_backend;
+pub mod llm_context;
 pub mod llm_roles;
 pub mod media;
 pub mod models;
@@ -40,8 +41,8 @@ pub use event::{
 };
 pub use extensions::{
     AssistantTool, ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, ConfirmationTier,
-    EventSink, ExtensionRegistry, LlmModel, LlmProvider, ReportedCapabilities, SinkNotification,
-    ToolCall, ToolContext, ToolDefinition,
+    ContextWindow, EventSink, ExtensionRegistry, LlmModel, LlmProvider, ReportedCapabilities,
+    SinkNotification, ToolCall, ToolContext, ToolDefinition,
 };
 pub use image_backend::ImageBackend;
 pub use llm_roles::{

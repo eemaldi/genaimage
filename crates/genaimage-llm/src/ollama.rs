@@ -246,7 +246,7 @@ impl OpenAiCompatibleProvider {
 
 /// `http://host:11434/v1/` becomes `http://host:11434/`. `None` when the path
 /// does not end in `/v1`.
-fn native_base(base_url: &Url) -> Option<Url> {
+pub(crate) fn native_base(base_url: &Url) -> Option<Url> {
     let root = base_url.path().strip_suffix("/v1/")?;
     let mut url = base_url.clone();
     url.set_path(&format!("{root}/"));

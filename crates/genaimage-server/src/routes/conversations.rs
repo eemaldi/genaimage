@@ -520,14 +520,19 @@ fn sse_response(
                         .expect("serialisable assistant SSE event");
                     Some((Ok::<_, Infallible>(event), Some(assistant)))
                 }
-                Some(Err(_)) => {
+                Some(Err(error)) => {
                     tracing::warn!("assistant stream failed");
                     let terminal = assistant.terminal_message().await.ok();
+                    let shown = match &error {
+                        HarnessError::ContextWindow(message) => Some(message.clone()),
+                        _ => None,
+                    };
                     let event = terminal_or_fallback_error_event(
                         conversation_id,
                         user_message_id,
                         model,
                         terminal,
+                        shown,
                     );
                     Some((Ok::<_, Infallible>(event), None))
                 }
@@ -540,6 +545,7 @@ fn sse_response(
                                 conversation_id,
                                 user_message_id,
                                 model,
+                                None,
                                 None,
                             );
                             return Some((Ok::<_, Infallible>(event), None));
@@ -567,6 +573,7 @@ fn sse_response(
                                 user_message_id,
                                 model,
                                 Some(terminal),
+                                None,
                             ),
                         };
                         return Some((Ok::<_, Infallible>(event), None));
@@ -643,6 +650,7 @@ fn terminal_or_fallback_error_event(
     user_message_id: String,
     model: String,
     terminal: Option<AssistantMessage>,
+    shown: Option<String>,
 ) -> Event {
     let payload = match terminal {
         Some(terminal) => api::AssistantTerminalEvent {
@@ -651,7 +659,7 @@ fn terminal_or_fallback_error_event(
             message_id: Some(terminal.id),
             model: terminal.model.unwrap_or(model),
             status: status_response(terminal.status),
-            error: Some(safe_terminal_error(terminal.status).to_owned()),
+            error: Some(shown.unwrap_or_else(|| safe_terminal_error(terminal.status).to_owned())),
         },
         None => api::AssistantTerminalEvent {
             conversation_id,
@@ -745,6 +753,10 @@ fn problem(error: HarnessError) -> Problem {
         HarnessError::Configuration(_) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             "Use content and capabilities supported by the explicitly configured text model.",
+        ),
+        HarnessError::ContextWindow(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Follow the fix named above, then send the message again.",
         ),
         _ => {
             tracing::error!(%error, "Assistant API request failed");

@@ -65,14 +65,9 @@ async fn boot(
     let adapter = Arc::new(ComfyUiClient::new(&config.comfyui).unwrap());
     let llm_provider = (!config.llm.base_url.is_empty()).then(|| {
         Arc::new(
-            OpenAiCompatibleProvider::new(OpenAiCompatibleProviderOptions {
-                base_url: config.llm.base_url.clone(),
-                api_key: config.llm.api_key.clone(),
-                allowed_hosts: config.llm.allowed_hosts.clone(),
-                connect_timeout: Duration::from_secs(config.llm.connect_timeout_secs),
-                first_byte_timeout: Duration::from_secs(config.llm.request_timeout_secs),
-                idle_timeout: Duration::from_secs(config.llm.idle_timeout_secs),
-            })
+            OpenAiCompatibleProvider::new(OpenAiCompatibleProviderOptions::from_config(
+                &config.llm,
+            ))
             .unwrap(),
         )
     });

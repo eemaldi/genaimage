@@ -125,6 +125,8 @@ pub struct LlmConfig {
     pub connect_timeout_secs: u64,
     pub request_timeout_secs: u64,
     pub idle_timeout_secs: u64,
+    /// The model's context window in tokens. `None` is unknown, never guessed.
+    pub context_window: Option<u32>,
     pub capabilities: BTreeMap<String, LlmCapabilityOverride>,
 }
 
@@ -139,6 +141,7 @@ impl Default for LlmConfig {
             connect_timeout_secs: 5,
             request_timeout_secs: 60,
             idle_timeout_secs: 30,
+            context_window: None,
             capabilities: BTreeMap::new(),
         }
     }
@@ -156,6 +159,7 @@ impl fmt::Debug for LlmConfig {
             .field("connect_timeout_secs", &self.connect_timeout_secs)
             .field("request_timeout_secs", &self.request_timeout_secs)
             .field("idle_timeout_secs", &self.idle_timeout_secs)
+            .field("context_window", &self.context_window)
             .field("capabilities", &self.capabilities)
             .finish()
     }
@@ -418,6 +422,19 @@ impl HarnessConfig {
             "GENAIMAGE_LLM_IDLE_TIMEOUT_SECS",
             config.llm.idle_timeout_secs
         );
+        if let Some(value) = env("GENAIMAGE_LLM_CONTEXT_WINDOW") {
+            settings.mark_env("llm.context_window", "GENAIMAGE_LLM_CONTEXT_WINDOW");
+            config.llm.context_window = (!value.is_empty())
+                .then(|| value.parse())
+                .transpose()
+                .map_err(|_| {
+                    invalid(
+                        "GENAIMAGE_LLM_CONTEXT_WINDOW",
+                        &value,
+                        "use a positive integer in range, or an empty value for unknown",
+                    )
+                })?;
+        }
         path!("GENAIMAGE_STATE_DATABASE", config.paths.state_database);
         path!("GENAIMAGE_WORKFLOWS", config.paths.workflows);
         if let Some(value) = env("GENAIMAGE_PACKS") {
@@ -556,6 +573,13 @@ fn validate_fields(
         if value == 0 {
             errors.push(invalid(key, "0", "use a positive timeout"));
         }
+    }
+    if llm.context_window == Some(0) {
+        errors.push(invalid(
+            "llm.context_window",
+            "0",
+            "use a positive token count, or leave it unset when the context is unknown",
+        ));
     }
     if !llm.base_url.is_empty() {
         errors.extend(validate_endpoint("llm.base_url", &llm.base_url, &llm.allowed_hosts).err());

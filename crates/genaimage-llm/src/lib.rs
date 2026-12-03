@@ -16,7 +16,7 @@ use genaimage_core::{
     async_trait,
     config::{validate_endpoint, validate_endpoint_addresses},
     extensions::{
-        ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, LlmModel,
+        ChatContent, ChatDelta, ChatMessage, ChatRequest, ChatStream, ContextWindow, LlmModel,
         ReportedCapabilities, ToolCall,
     },
     HarnessError, LlmProvider, Result,
@@ -26,6 +26,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::OnceCell;
 
+mod native;
 mod ollama;
 pub use ollama::OllamaModelManager;
 
@@ -54,6 +55,8 @@ pub struct OpenAiCompatibleProviderOptions {
     pub connect_timeout: Duration,
     pub first_byte_timeout: Duration,
     pub idle_timeout: Duration,
+    /// The model's context window in tokens (`llm.context_window`); `None` is unknown.
+    pub context_window: Option<u32>,
 }
 
 impl fmt::Debug for OpenAiCompatibleProviderOptions {
@@ -66,6 +69,7 @@ impl fmt::Debug for OpenAiCompatibleProviderOptions {
             .field("connect_timeout", &self.connect_timeout)
             .field("first_byte_timeout", &self.first_byte_timeout)
             .field("idle_timeout", &self.idle_timeout)
+            .field("context_window", &self.context_window)
             .finish()
     }
 }
@@ -79,6 +83,7 @@ impl OpenAiCompatibleProviderOptions {
             connect_timeout: Duration::from_secs(config.connect_timeout_secs),
             first_byte_timeout: Duration::from_secs(config.request_timeout_secs),
             idle_timeout: Duration::from_secs(config.idle_timeout_secs),
+            context_window: config.context_window,
         }
     }
 }
@@ -92,6 +97,7 @@ impl Default for OpenAiCompatibleProviderOptions {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             first_byte_timeout: DEFAULT_FIRST_BYTE_TIMEOUT,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            context_window: None,
         }
     }
 }
@@ -102,6 +108,7 @@ pub struct OpenAiCompatibleProvider {
     base_url: Url,
     options: OpenAiCompatibleProviderOptions,
     connection: std::sync::Arc<OnceCell<PinnedConnection>>,
+    ollama: std::sync::Arc<native::OllamaState>,
 }
 
 impl fmt::Debug for OpenAiCompatibleProvider {
@@ -141,6 +148,7 @@ impl OpenAiCompatibleProvider {
             base_url,
             options,
             connection: std::sync::Arc::new(OnceCell::new()),
+            ollama: std::sync::Arc::default(),
         })
     }
 
@@ -268,18 +276,34 @@ impl LlmProvider for OpenAiCompatibleProvider {
             matches!(message, ChatMessage::User(content) if content.iter().any(|part| matches!(part, ChatContent::Image { .. })))
         });
         let has_tools = !request.tools.is_empty();
-        let body = encode_request(&request)?;
-        let response = self
-            .send(
-                self.request(
-                    &self.connection().await?.http,
-                    reqwest::Method::POST,
-                    self.endpoint("chat/completions")?,
+        let native = self.native_plan(&request).await?;
+        let response = match &native {
+            Some((url, num_ctx)) => {
+                self.send(
+                    self.request(
+                        &self.connection().await?.http,
+                        reqwest::Method::POST,
+                        url.join("api/chat").map_err(HarnessError::Url)?,
+                    )
+                    .header(reqwest::header::ACCEPT, "application/x-ndjson")
+                    .json(&native::encode_request(&request, *num_ctx)?),
                 )
-                .header(reqwest::header::ACCEPT, "text/event-stream")
-                .json(&body),
-            )
-            .await?;
+                .await?
+            }
+            None => {
+                let body = encode_request(&request)?;
+                self.send(
+                    self.request(
+                        &self.connection().await?.http,
+                        reqwest::Method::POST,
+                        self.endpoint("chat/completions")?,
+                    )
+                    .header(reqwest::header::ACCEPT, "text/event-stream")
+                    .json(&body),
+                )
+                .await?
+            }
+        };
         if !response.status().is_success() {
             return Err(self
                 .reject_error_response(
@@ -292,6 +316,14 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     },
                 )
                 .await);
+        }
+        if native.is_some() {
+            return Ok(native::decode_stream(
+                response,
+                model,
+                self.options.idle_timeout,
+                self.options.api_key.clone(),
+            ));
         }
         if !response
             .headers()
@@ -308,6 +340,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
             self.options.idle_timeout,
             self.options.api_key.clone(),
         ))
+    }
+
+    async fn context_window(&self, model: &str) -> Result<ContextWindow> {
+        self.resolve_context_window(model).await
     }
 
     async fn list_models(&self) -> Result<Vec<LlmModel>> {
@@ -880,6 +916,7 @@ async fn read_error_message(
                     value
                         .pointer("/error/message")
                         .or_else(|| value.get("message"))
+                        .or_else(|| value.get("error"))
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                 })

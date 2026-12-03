@@ -21,7 +21,9 @@ use crate::{
     assistant::{inspect_shipped_templates, PromptStatus, PromptTemplateState},
     config::ResolvedConfig,
     image_backend::{parse_release, MIN_TARGETED_INTERRUPT},
-    AssistantUnavailable, Harness, LlmRole, LlmRoleBinding, LlmRoles, LoadedWorkflow,
+    llm_context::required_tokens,
+    AssistantUnavailable, ChatRequest, ContextWindow, Harness, LlmRole, LlmRoleBinding, LlmRoles,
+    LoadedWorkflow,
 };
 
 pub const SERVER: &str = "server";
@@ -34,6 +36,7 @@ pub const PACKS_REQUIREMENTS: &str = "packs.requirements";
 pub const LLM_REACHABLE: &str = "llm.reachable";
 pub const LLM_TEXT: &str = "llm.text";
 pub const LLM_VISION: &str = "llm.vision";
+pub const LLM_CONTEXT: &str = "llm.context";
 pub const GPU: &str = "gpu";
 pub const DISK: &str = "disk";
 pub const PORTS: &str = "ports";
@@ -41,7 +44,7 @@ pub const EVENT_SINKS: &str = "event_sinks";
 pub const ASSISTANT_PROMPTS: &str = "assistant_prompts";
 
 /// Every check id, in report order. A report always contains each id once.
-pub const CHECK_IDS: [&str; 15] = [
+pub const CHECK_IDS: [&str; 16] = [
     SERVER,
     CONFIG,
     COMFYUI_REACHABLE,
@@ -52,6 +55,7 @@ pub const CHECK_IDS: [&str; 15] = [
     LLM_REACHABLE,
     LLM_TEXT,
     LLM_VISION,
+    LLM_CONTEXT,
     GPU,
     DISK,
     PORTS,
@@ -144,6 +148,9 @@ pub struct DoctorOptions {
     pub workflow_deadline: Duration,
     pub disk_warning_bytes: u64,
     pub disk_error_bytes: u64,
+    /// The assistant's first-turn request, which `llm.context` sizes. Without
+    /// it the check is skipped.
+    pub first_turn: Option<ChatRequest>,
 }
 
 impl Default for DoctorOptions {
@@ -155,6 +162,7 @@ impl Default for DoctorOptions {
             workflow_deadline: Duration::from_secs(5),
             disk_warning_bytes: 5 * 1024 * 1024 * 1024,
             disk_error_bytes: 512 * 1024 * 1024,
+            first_turn: None,
         }
     }
 }
@@ -186,7 +194,7 @@ pub async fn run(
         node_classes,
         object_info_value,
     } = comfy;
-    let [llm_reachable, llm_text, llm_vision] = llm;
+    let [llm_reachable, llm_text, llm_vision, llm_context] = llm;
     let prompts = prompts_check(inspect_prompts(config.data_dir()).await);
     let nodes = nodes_check(&config.workflows, workflows, node_classes.as_ref());
     let packs = packs_check(packs, object_info_value.as_ref());
@@ -209,6 +217,7 @@ pub async fn run(
             llm_reachable,
             llm_text,
             llm_vision,
+            llm_context,
             gpu,
             disk,
             ports,
@@ -838,7 +847,7 @@ async fn llm_checks(
     roles: &LlmRoles,
     secret: Option<&str>,
     options: &DoctorOptions,
-) -> [DoctorCheck; 3] {
+) -> [DoctorCheck; 4] {
     let config = roles.config();
     if config.base_url.is_empty() {
         let optional = "The assistant is optional. To enable it, set `llm.base_url` (and `llm.text_model`) on the Settings page or in genaimage.toml, then restart `genaimage serve`.";
@@ -850,6 +859,7 @@ async fn llm_checks(
                 "No LLM endpoint is configured.",
                 "Optional: after setting `llm.base_url`, set `llm.vision_model` to enable vision review.",
             ),
+            DoctorCheck::skipped(LLM_CONTEXT, "No LLM endpoint is configured.", optional),
         ];
     }
     let started = Instant::now();
@@ -883,6 +893,7 @@ async fn llm_checks(
                 ),
                 dependent(LLM_TEXT),
                 dependent(LLM_VISION),
+                dependent(LLM_CONTEXT),
             ];
         }
     };
@@ -904,6 +915,13 @@ async fn llm_checks(
     };
     let (text_evidence, vision_evidence) =
         tokio::join!(evidence(LlmRole::Text), evidence(LlmRole::Vision));
+    let context = context_check(
+        text.as_ref().ok(),
+        options.first_turn.as_ref(),
+        options.llm_deadline.saturating_sub(started.elapsed()),
+        secret,
+    )
+    .await;
     [
         reachable,
         role_check(
@@ -922,7 +940,76 @@ async fn llm_checks(
             vision_evidence,
             &listed,
         ),
+        context,
     ]
+}
+
+/// Compares the context window the provider will use with the size of the
+/// assistant's first turn, by the same estimate the provider refuses requests with.
+async fn context_check(
+    text: Option<&LlmRoleBinding>,
+    first_turn: Option<&ChatRequest>,
+    deadline: Duration,
+    secret: Option<&str>,
+) -> DoctorCheck {
+    let (Some(binding), Some(first_turn)) = (text, first_turn) else {
+        return DoctorCheck::skipped(
+            LLM_CONTEXT,
+            "Not run: there is no usable text model or assistant request to size.",
+            "Fix `llm.text` first.",
+        );
+    };
+    let model = clean(binding.model(), None);
+    let required = required_tokens(first_turn);
+    let window = match timeout(deadline, binding.provider().context_window(binding.model())).await {
+        Ok(Ok(window)) => window,
+        Ok(Err(error)) => {
+            return DoctorCheck::error(
+                LLM_CONTEXT,
+                format!("The context window for '{model}' is not usable: {}", clean(&error.to_string(), secret)),
+                "Set `llm.context_window` to a value the model supports, or clear it so an Ollama endpoint sizes the window itself, then restart `genaimage serve`.",
+            )
+        }
+        Err(_) => {
+            return DoctorCheck::error(
+                LLM_CONTEXT,
+                format!("The context window for '{model}' could not be read within {} s.", deadline.as_secs_f64()),
+                "Check that the LLM server is responsive and run `genaimage doctor` again.",
+            )
+        }
+    };
+    let need = format!(
+        "The assistant's first turn (system prompt and {} tool schemas) needs about {required} tokens, including {} reserved for the answer.",
+        first_turn.tools.len(),
+        crate::llm_context::OUTPUT_RESERVE_TOKENS,
+    );
+    match window {
+        ContextWindow::Unknown => DoctorCheck::warning(
+            LLM_CONTEXT,
+            format!("The context window of '{model}' is unknown. {need} A server whose window is smaller truncates the prompt silently."),
+            "Set `llm.context_window` to the context length your server loads the model with (for example `--ctx-size` in llama.cpp) and restart `genaimage serve`; GenAImage then refuses a request that cannot fit instead of letting the server truncate it. On Ollama, point `llm.base_url` at its `/v1` URL and the window is sized automatically.",
+        ),
+        ContextWindow::Fixed(tokens) | ContextWindow::Sized { max: tokens } if required > tokens => {
+            let configured = matches!(window, ContextWindow::Fixed(_));
+            DoctorCheck::error(
+                LLM_CONTEXT,
+                format!("The context window of '{model}' is {tokens} tokens, which cannot hold the first turn. {need}"),
+                if configured {
+                    "Raise `llm.context_window` and the server's own context length together (the model must support it), or choose a larger-context `llm.text_model`, then restart `genaimage serve`."
+                } else {
+                    "Set `llm.context_window` above the automatic limit if the model supports it and you have the memory, or choose a larger-context `llm.text_model`, then restart `genaimage serve`."
+                },
+            )
+        }
+        ContextWindow::Fixed(tokens) => DoctorCheck::ok(
+            LLM_CONTEXT,
+            format!("The context window of '{model}' is {tokens} tokens (llm.context_window) and holds the first turn. {need}"),
+        ),
+        ContextWindow::Sized { max } => DoctorCheck::ok(
+            LLM_CONTEXT,
+            format!("The context window of '{model}' is sized to each request (Ollama `num_ctx`), up to {max} tokens, and holds the first turn. {need}"),
+        ),
+    }
 }
 
 /// Reports exactly what the runtime role binding decides; the roles never fall back to each other.
