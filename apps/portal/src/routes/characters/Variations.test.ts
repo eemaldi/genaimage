@@ -140,7 +140,7 @@ test('sends the character and checkpoint profile links, previewed and created id
   const [created] = server.callsTo('POST', '/api/v1/batches');
   const links =
     '"character":{"id":"char-1","spec_version":3},"checkpoint_profile":"sdxl-base","checkpoint_profile_revision":"sha256:abc"}';
-  expect(preflight.body.endsWith(links)).toBe(true);
+  expect(String(preflight.body).endsWith(links)).toBe(true);
   expect(created.body).toBe(preflight.body);
 });
 
