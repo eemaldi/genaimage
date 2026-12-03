@@ -42,6 +42,9 @@ pub enum Event {
     RunUnknownSubmission {
         run: EventRun,
     },
+    RunLost {
+        run: EventRun,
+    },
     BackendHealthChanged {
         backend: String,
         health: Option<BackendHealth>,

@@ -92,7 +92,8 @@ events = ["run_completed"]
 
 - `events` lists event `type` names: `run_queued`, `run_started`,
   `run_progress`, `run_output`, `run_completed`, `run_failed`, `run_cancelled`,
-  `run_unknown_submission`, `backend_health_changed` and `settings_changed`.
+  `run_unknown_submission`, `run_lost`, `backend_health_changed` and
+  `settings_changed`.
   An empty list is rejected.
 - A `jsonl` path must be relative, without `..`, below `<data dir>/sinks`, and
   not shared with another sink. The suffix `.dead-letter.jsonl` is reserved.

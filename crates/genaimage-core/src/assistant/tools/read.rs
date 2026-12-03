@@ -345,7 +345,7 @@ impl AssistantTool for ListRunsTool {
             "workflow": {"type": "string", "minLength": 1},
             "status": {"type": "string", "enum": [
                 "created", "submitting", "unknown_submission", "queued", "running",
-                "completed", "failed", "cancelling", "cancelled"
+                "completed", "failed", "cancelling", "cancelled", "lost"
             ]},
             "character_id": {"type": "string", "minLength": 1},
             "spec_version": {"type": "integer", "minimum": 1}

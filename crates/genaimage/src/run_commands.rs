@@ -418,7 +418,8 @@ async fn observe(client: &Client, output: Output, id: &str) -> Result<RunRespons
                             output.progress(format_args!("{id}: {}", status_label(run.status)));
                         }
                         Event::RunCompleted { run } | Event::RunFailed { run } |
-                        Event::RunCancelled { run } | Event::RunUnknownSubmission { run } if run.id == id => break,
+                        Event::RunCancelled { run } | Event::RunUnknownSubmission { run } |
+                        Event::RunLost { run } if run.id == id => break,
                         _ => {}
                     },
                     _ => {
@@ -448,6 +449,7 @@ fn done(status: RunStatus) -> bool {
         RunStatus::Completed
             | RunStatus::Failed
             | RunStatus::Cancelled
+            | RunStatus::Lost
             | RunStatus::UnknownSubmission
     )
 }
@@ -523,5 +525,6 @@ fn status_label(status: RunStatus) -> &'static str {
         RunStatus::Failed => "failed",
         RunStatus::Cancelling => "cancelling",
         RunStatus::Cancelled => "cancelled",
+        RunStatus::Lost => "lost",
     }
 }

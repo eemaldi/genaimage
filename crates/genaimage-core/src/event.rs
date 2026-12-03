@@ -47,6 +47,9 @@ pub enum Event {
     RunUnknownSubmission {
         run: RunRecord,
     },
+    RunLost {
+        run: RunRecord,
+    },
     BackendHealthChanged {
         backend: String,
         health: Option<BackendHealth>,
@@ -59,7 +62,7 @@ pub enum Event {
 
 impl Event {
     /// Every `type` discriminator, as written in the JSON contract.
-    pub const KINDS: [&'static str; 10] = [
+    pub const KINDS: [&'static str; 11] = [
         "run_queued",
         "run_started",
         "run_progress",
@@ -68,6 +71,7 @@ impl Event {
         "run_failed",
         "run_cancelled",
         "run_unknown_submission",
+        "run_lost",
         "backend_health_changed",
         "settings_changed",
     ];
@@ -83,8 +87,9 @@ impl Event {
             Self::RunFailed { .. } => Self::KINDS[5],
             Self::RunCancelled { .. } => Self::KINDS[6],
             Self::RunUnknownSubmission { .. } => Self::KINDS[7],
-            Self::BackendHealthChanged { .. } => Self::KINDS[8],
-            Self::SettingsChanged { .. } => Self::KINDS[9],
+            Self::RunLost { .. } => Self::KINDS[8],
+            Self::BackendHealthChanged { .. } => Self::KINDS[9],
+            Self::SettingsChanged { .. } => Self::KINDS[10],
         }
     }
 }

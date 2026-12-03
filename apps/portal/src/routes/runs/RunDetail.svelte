@@ -375,6 +375,7 @@
       'run_failed',
       'run_cancelled',
       'run_unknown_submission',
+      'run_lost',
     ] as const;
     const cleanup = types.map((type) =>
       events.on(type, (event: EventEnvelope) => {
@@ -696,6 +697,10 @@
         </li>{/each}
     </ol>{:else}<p>No recorded events available.</p>{/if}
   <h2>Actions</h2>
+  {#if run.status === 'lost'}<p>
+      ComfyUI no longer knows this run, so its outcome is unknown and it was not
+      resubmitted. Re-run it only if you still want it.
+    </p>{/if}
   {#if run.status === 'unknown_submission'}<p>
       This submission is uncertain. <a href="#/jobs">Reconcile in Jobs</a>
       before submitting a new run.

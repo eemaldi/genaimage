@@ -36,6 +36,8 @@ pub enum RunStatus {
     Failed,
     Cancelling,
     Cancelled,
+    /// ComfyUI no longer knows the prompt; its outcome is unknown and it is never resubmitted.
+    Lost,
 }
 
 impl RunStatus {
@@ -50,11 +52,15 @@ impl RunStatus {
             Self::Failed => "failed",
             Self::Cancelling => "cancelling",
             Self::Cancelled => "cancelled",
+            Self::Lost => "lost",
         }
     }
 
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Lost
+        )
     }
 
     pub fn is_trackable(self) -> bool {
@@ -75,6 +81,7 @@ impl RunStatus {
             "failed" => Ok(Self::Failed),
             "cancelling" => Ok(Self::Cancelling),
             "cancelled" => Ok(Self::Cancelled),
+            "lost" => Ok(Self::Lost),
             _ => Err(HarnessError::Database(format!(
                 "unknown persisted run status '{value}'"
             ))),

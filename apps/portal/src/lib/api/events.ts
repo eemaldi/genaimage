@@ -25,6 +25,7 @@ const eventNames = {
   run_failed: true,
   run_cancelled: true,
   run_unknown_submission: true,
+  run_lost: true,
   backend_health_changed: true,
   settings_changed: true,
 } satisfies Record<EventType, true>;

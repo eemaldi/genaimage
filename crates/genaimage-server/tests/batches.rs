@@ -943,3 +943,63 @@ async fn resume_and_replay_while_a_driver_runs_start_no_second_driver() {
     assert_eq!(run_ids.len(), 3);
     api.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_batch_reports_each_run_lost_to_a_comfyui_restart_without_resubmitting() {
+    let api = ApiHarness::start().await;
+    install_batch_workflow(&api);
+    let body = request(
+        &api,
+        json!({"steps": 20}),
+        json!({"seeds": {"parameter": "seed", "values": [1, 2, 3]}}),
+        3,
+    )
+    .await;
+    let created: BatchResponse = batch(
+        submit(&api, "lost-batch", &body).await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    settled(&api, &created.id).await;
+    // The fake queues only the latest prompt, so ComfyUI "knows" one of three.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let partial = loop {
+        let view: BatchResponse = api.get_json(&format!("{BATCHES}/{}", created.id)).await;
+        let lost = view
+            .items
+            .iter()
+            .filter(|item| item.run_status == Some(RunStatus::Lost))
+            .count();
+        if lost == 2 {
+            break view;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "two runs were not settled as lost"
+        );
+        sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(partial.items[2].run_status, Some(RunStatus::Queued));
+    *api.fake.prompt_id.lock().unwrap() = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let all_lost = loop {
+        let view: BatchResponse = api.get_json(&format!("{BATCHES}/{}", created.id)).await;
+        if view
+            .items
+            .iter()
+            .all(|item| item.run_status == Some(RunStatus::Lost))
+        {
+            break view;
+        }
+        assert!(Instant::now() < deadline, "the batch did not settle");
+        sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(all_lost.state, BatchState::Submitted);
+    assert_eq!(all_lost.counts.submitted, 3);
+    assert!(all_lost
+        .items
+        .iter()
+        .all(|item| item.submission == BatchItemSubmission::Submitted));
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 3);
+    api.shutdown().await;
+}

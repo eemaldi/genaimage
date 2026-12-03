@@ -37,6 +37,7 @@
     'run_failed',
     'run_cancelled',
     'run_unknown_submission',
+    'run_lost',
   ] as const;
 
   $effect(() => {
@@ -184,6 +185,12 @@
       The backend submission is uncertain. <a
         href="#/jobs?status=unknown_submission">Reconcile in Jobs</a
       > before starting another run.
+    </p>
+  {/if}
+  {#if status === 'lost'}
+    <p>
+      ComfyUI no longer knows this run, as after a restart or crash. Nothing was
+      resubmitted; start a new run deliberately if you still want the image.
     </p>
   {/if}
   {#if row.run.error}<p>{row.run.error}</p>{/if}

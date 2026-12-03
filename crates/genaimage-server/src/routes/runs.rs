@@ -601,5 +601,6 @@ status_conversions!(
     Completed,
     Failed,
     Cancelling,
-    Cancelled
+    Cancelled,
+    Lost
 );

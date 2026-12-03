@@ -75,6 +75,10 @@ not creative approval; the user reviews the result.
   restart. Use `genaimage jobs cancel <run-id>` to request cancellation; queued
   prompts are requested for removal and an executing prompt may be interrupted.
   Inspect and reconcile the resulting state rather than assuming success.
+- A run in `lost` status was forgotten by ComfyUI (for example after a restart
+  or crash): its outcome is unknown, it has no outputs and it is never
+  resubmitted automatically. Report it as lost, never as done or failed, and
+  re-run only on a deliberate user decision.
 - Preserve errors and events; a failed connection or unknown status is not a
   successful run.
 

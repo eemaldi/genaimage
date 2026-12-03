@@ -112,7 +112,8 @@ so changing it is a deliberate edit of both.
    ("Run monitoring stopped; reconcile to refresh the state"), and
    `jobs reconcile` reports "still ambiguous", which is honest. `run --wait`
    blocked for its full timeout. Not a GenAImage defect, but see the
-   recommendations. Try `--fp32-vae` or `--bf16-vae`, or a different ROCm
+   recommendations. The stuck runs are addressed by #184: such runs now settle
+   as `lost`, and the monitor backs off instead of stopping. Try `--fp32-vae` or `--bf16-vae`, or a different ROCm
    build, on the ComfyUI side.
 4. Fixed: after the honest vision refusal, the text model produced a full
    fabricated review of the image. The system prompt now says it cannot see

@@ -936,6 +936,43 @@ async fn run_wait_json_reports_terminal_success_or_failure_once() {
 }
 
 #[tokio::test]
+async fn run_wait_reports_a_run_lost_to_a_comfyui_restart_instead_of_blocking() {
+    let server = Server::start().await;
+    install_contract_workflow(&server.workflows);
+    let run = server.cli(&[
+        "run",
+        "contract-workflow",
+        "--preset",
+        "fast",
+        "--wait",
+        "--timeout",
+        "8",
+        "--json",
+    ]);
+    let restart = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while server.fake.prompt_id.lock().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        server.fake.running.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        *server.fake.prompt_id.lock().unwrap() = None;
+    };
+    let (output, ()) = tokio::join!(run, restart);
+    let result = report(output, 7);
+    assert_eq!(result["status"], "lost");
+    assert!(result["error"]
+        .as_str()
+        .unwrap()
+        .contains("no longer knows"));
+    assert_eq!(server.fake.prompt_calls.load(Ordering::SeqCst), 1);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn ambiguous_submission_is_not_replayed_and_jobs_can_reconcile_and_cancel() {
     let server = Server::start().await;
     install_contract_workflow(&server.workflows);

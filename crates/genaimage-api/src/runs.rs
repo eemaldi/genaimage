@@ -53,6 +53,9 @@ pub enum RunStatus {
     Failed,
     Cancelling,
     Cancelled,
+    /// ComfyUI no longer knows the prompt (for example after a restart or crash).
+    /// The outcome is unknown; the prompt is never resubmitted automatically.
+    Lost,
 }
 
 /// Current snapshot of a run, including its effective parameters.

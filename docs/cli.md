@@ -274,7 +274,10 @@ updated_at, completed_at}`, with optional `node_warnings` and `character` (`{id,
 contains the effective values; timestamps are RFC 3339 and `error` and
 `completed_at` may be null. Statuses are `created`, `submitting`,
 `unknown_submission`, `queued`, `running`, `completed`, `failed`, `cancelling`,
-and `cancelled`.
+`cancelled` and `lost`. `lost` is terminal: ComfyUI no longer knows the prompt
+(for example after a restart or crash), so its outcome is unknown, it has no
+outputs and it was not resubmitted; `error` says so. `run --wait` and
+`jobs wait` end with exit `7` and the `lost` record.
 
 - **`run <ID> [--preset <NAME>] [--checkpoint-profile <ID>] [--set NAME=JSON]… [--image NAME=PATH]… [--version <VERSION>] [--character <ID:VERSION>] [--wait [--timeout <SECONDS>]]`**
   submits the server catalogue workflow once and prints its run record. Explicit
@@ -307,7 +310,7 @@ and `cancelled`.
 - **`jobs wait <RUN_ID> [--timeout <SECONDS>]`** waits for an existing run without submitting or
   reconciling it. Like `run --wait`, it writes human progress to stderr and
   only the final run record to stdout. JSON mode suppresses progress and
-  emits exactly one final record for `completed`, `failed`, or `cancelled`.
+  emits exactly one final record for `completed`, `failed`, `cancelled` or `lost`.
   An unconfirmed run stops the wait with exit `8`. Both waits check the
   run's current state if SSE is interrupted and poll while it remains active.
   Each status request has a 5-second deadline. Both waits have a 600-second

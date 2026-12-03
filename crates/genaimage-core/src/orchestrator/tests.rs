@@ -976,7 +976,11 @@ async fn settled_not_found_still_allows_late_adoption_from_queue_or_history() {
             assert_eq!(result.run.status, RunStatus::Queued);
             assert_eq!(result.outcome, ReconcileOutcome::Active);
             assert_eq!(result.run.prompt_id, run.prompt_id);
-            state.lock().unwrap().queue_position = None;
+            {
+                let mut state = state.lock().unwrap();
+                state.queue_position = None;
+                state.history_outcome = HistoryOutcome::Unresolved;
+            }
             let result = harness.reconcile(&run.id).await.unwrap();
             assert_eq!(result.run.status, RunStatus::Queued);
             assert_eq!(result.outcome, ReconcileOutcome::StillAmbiguous);

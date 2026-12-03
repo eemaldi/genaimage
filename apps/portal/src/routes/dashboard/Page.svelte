@@ -33,6 +33,7 @@
     { value: 'failed', label: 'Failed' },
     { value: 'cancelling', label: 'Cancelling' },
     { value: 'cancelled', label: 'Cancelled' },
+    { value: 'lost', label: 'Lost' },
   ];
   const healthLabels: Record<Health['self'], string> = {
     ok: 'OK',
@@ -126,6 +127,7 @@
       completed: 'completed',
       failed: 'failed',
       cancelled: 'cancelled',
+      lost: 'lost: ComfyUI no longer knows it, so its outcome is unknown',
       unknown_submission: 'needs reconciliation. Go to Jobs',
     };
     const label = labels[run.status];
@@ -331,6 +333,7 @@
       'run_failed',
       'run_cancelled',
       'run_unknown_submission',
+      'run_lost',
     ] as const satisfies readonly EventType[];
     const stops = runTypes.map((type) =>
       events.on(type, (event) => {

@@ -215,6 +215,8 @@ impl AssistantTool for InspectWorkflowTool {
     }
 }
 
+const LOST_NOTE: &str = "ComfyUI no longer knows this run, as after a restart or crash. Its outcome is unknown, it has no outputs and it was not resubmitted. Tell the user, and propose a new run only if they ask for one.";
+
 struct RunStatusTool {
     harness: Arc<Harness>,
 }
@@ -226,7 +228,7 @@ impl AssistantTool for RunStatusTool {
     }
 
     fn description(&self) -> &str {
-        "Reconcile one run and return its durable status. Outputs are included only after the run is completed."
+        "Reconcile one run and return its durable status. Outputs are included only after the run is completed. Status lost means ComfyUI no longer knows the run (for example after a restart or crash): its outcome is unknown, it has no outputs and it was not resubmitted, so say so and never call it done or failed."
     }
 
     fn json_schema(&self) -> Value {
@@ -267,7 +269,7 @@ impl AssistantTool for RunStatusTool {
         } else {
             Vec::new()
         };
-        Ok(bounded_tool_result(json!({
+        let mut result = json!({
             "run_id": run.id,
             "status": run.status.as_str(),
             "outputs": outputs,
@@ -276,7 +278,11 @@ impl AssistantTool for RunStatusTool {
                 "outcome": result.outcome,
                 "settles_at": result.settles_at
             }))
-        })))
+        });
+        if run.status == RunStatus::Lost {
+            result["note"] = json!(LOST_NOTE);
+        }
+        Ok(bounded_tool_result(result))
     }
 }
 

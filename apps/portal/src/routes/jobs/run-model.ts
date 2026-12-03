@@ -13,6 +13,7 @@ export const statuses = {
   failed: { label: 'Failed', icon: '!' },
   cancelling: { label: 'Cancelling', icon: '…' },
   cancelled: { label: 'Cancelled', icon: '×' },
+  lost: { label: 'Lost', icon: '⌀' },
 } satisfies Record<RunStatus, { label: string; icon: string }>;
 
 export function isRunStatus(status: string): status is RunStatus {

@@ -423,13 +423,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments. */
+        /** @description SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, run_lost, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments. */
         get: operations["events_events"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
-        /** @description SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments. */
+        /** @description SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, run_lost, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments. */
         head: operations["events_events_head"];
         patch?: never;
         trace?: never;
@@ -1786,6 +1786,10 @@ export interface components {
             /** @enum {string} */
             type: "run_unknown_submission";
         } | {
+            run: components["schemas"]["EventRun"];
+            /** @enum {string} */
+            type: "run_lost";
+        } | {
             backend: string;
             error?: string | null;
             health?: null | components["schemas"]["BackendHealth"];
@@ -2297,7 +2301,7 @@ export interface components {
          * @description Durable lifecycle state of a run.
          * @enum {string}
          */
-        RunStatus: "created" | "submitting" | "unknown_submission" | "queued" | "running" | "completed" | "failed" | "cancelling" | "cancelled";
+        RunStatus: "created" | "submitting" | "unknown_submission" | "queued" | "running" | "completed" | "failed" | "cancelling" | "cancelled" | "lost";
         SeedSweep: {
             /** @description A workflow parameter of kind `seed`. */
             parameter: string;
