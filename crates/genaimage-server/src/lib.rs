@@ -259,6 +259,8 @@ impl AppState {
         let state = self.clone();
         let mut events = state.harness().events().subscribe();
         let admitted = self.spawn_run_task(async move {
+            // Runs an earlier process left in flight, with the stream already subscribed.
+            state.monitor_in_flight_runs().await;
             loop {
                 let received = tokio::select! {
                     biased;

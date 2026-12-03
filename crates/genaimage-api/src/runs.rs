@@ -53,6 +53,20 @@ pub enum RunStatus {
     Failed,
     Cancelling,
     Cancelled,
+    /// ComfyUI no longer knows the prompt (for example after a restart or crash).
+    /// The outcome is unknown; the prompt is never resubmitted automatically.
+    Lost,
+}
+
+/// Why a run settled as `lost`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LostReason {
+    /// ComfyUI holds the prompt in neither queue nor history (for example after a
+    /// restart or crash, or a cleared or pruned history).
+    PromptAbsent,
+    /// The same, but a cancellation had been requested and was never confirmed.
+    CancellationUnconfirmed,
 }
 
 /// Current snapshot of a run, including its effective parameters.
@@ -75,6 +89,9 @@ pub struct RunResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub derived_from: Option<String>,
     pub status: RunStatus,
+    /// Present only when `status` is `lost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_reason: Option<LostReason>,
     pub parameters: Value,
     pub error: Option<String>,
     /// Node diagnostics from an accepted submission, if any.

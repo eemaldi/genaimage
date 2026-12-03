@@ -163,6 +163,7 @@ async fn filters_replay_and_live_events_by_run_id() {
             preflight_sha256: None,
             generation_mode: Default::default(),
             status: RunStatus::Queued,
+            lost_reason: None,
             parameters: json!({}),
             output_dir: "outputs".into(),
             manifest_path: None,

@@ -85,6 +85,8 @@ pub struct FakeComfyState {
     /// While set, `/prompt` records the call and waits before answering.
     pub hold_prompts: Arc<AtomicBool>,
     pub queue_override: Arc<Mutex<Option<Value>>>,
+    /// Answers `/queue` with a 503, as a ComfyUI that is down or restarting does.
+    pub queue_unavailable: Arc<AtomicBool>,
     pub fail_next_history: Arc<AtomicBool>,
     pub history_overrides: Arc<Mutex<BTreeMap<String, Value>>>,
     pub progress: broadcast::Sender<Value>,
@@ -137,6 +139,7 @@ impl Default for FakeComfyState {
             object_info_delay_ms: Default::default(),
             hold_prompts: Default::default(),
             queue_override: Default::default(),
+            queue_unavailable: Default::default(),
             fail_next_history: Default::default(),
             history_overrides: Default::default(),
             progress: broadcast::channel(32).0,
@@ -317,9 +320,12 @@ async fn fake_prompt(State(state): State<FakeComfyState>, Json(body): Json<Value
     .into_response()
 }
 
-async fn fake_queue(State(state): State<FakeComfyState>) -> Json<Value> {
+async fn fake_queue(State(state): State<FakeComfyState>) -> Response {
+    if state.queue_unavailable.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if let Some(queue) = state.queue_override.lock().expect("queue lock").clone() {
-        return Json(queue);
+        return Json(queue).into_response();
     }
     let prompt_id = state.prompt_id.lock().expect("prompt lock").clone();
     let has_job = !state.complete.load(Ordering::SeqCst)
@@ -340,6 +346,7 @@ async fn fake_queue(State(state): State<FakeComfyState>) -> Json<Value> {
         "queue_running": running,
         "queue_pending": pending
     }))
+    .into_response()
 }
 
 async fn fake_interrupt(

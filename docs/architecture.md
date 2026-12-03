@@ -269,10 +269,11 @@ calls the idempotent `ensure_run_monitor` for every run in a `run_queued` or
 recent runs) after a lagged or invalidated stream. A run submitted by
 the assistant therefore reaches its outputs, and its live events, without
 anyone calling `run_status`. Shutdown drains the subscriber with the other run
-tasks. A run that an earlier process left in flight is not monitored until that
-process's state is reconciled (`genaimage jobs reconcile`, or `run_status` in
-chat) or a lagged or invalidated stream triggers the scan: there is no
-termination policy for such runs yet.
+tasks. The subscriber first scans the active runs, so a run that an earlier
+process left `queued`, `running` or `cancelling` is monitored again after a
+restart (`created`, `submitting` and `unknown_submission` runs still need
+`genaimage jobs reconcile`, or `run_status` in chat). A monitor ends when
+its run is terminal, on shutdown, or after the [back-off bound](#lost-runs-and-monitor-back-off).
 
 The serve entry point registers the built-in read and generation tools in the
 core registry. `list_workflows` and `inspect_workflow` expose the bounded local
@@ -736,8 +737,9 @@ A timeout or other unconfirmed `/prompt` response produces
 `unknown_submission`. Neither a retry with the same key nor reconciliation
 resends the prompt. Use reconciliation to check queue and history. For newly
 accepted queued runs, the server observes progress via the core event bus and
-persists backend progress and lifecycle events. Monitoring stops on shutdown;
-use reconciliation to refresh old runs. A cancellation request can leave the
+persists backend progress and lifecycle events. Monitoring stops on shutdown,
+when the run is terminal, or after the outage bound below; use reconciliation
+to refresh old runs. A cancellation request can leave the
 run in `cancelling` until ComfyUI provides evidence for the target prompt.
 
 Reconciliation reports an `outcome` separately from the durable run `status`:
@@ -759,6 +761,54 @@ request timeout plus 10 seconds (70 seconds with default settings). For
 older records without a recorded attempt, absence alone remains inconclusive.
 An absent prompt within the window returns
 `still_ambiguous` with `settles_at`, the earliest time to check again.
+
+### Lost runs and monitor back-off
+
+ComfyUI keeps its queue and history in memory, so a restart or crash (the
+trial's GPU fault) empties both, and `/system_stats` exposes no uptime or start
+marker to compare. GenAImage therefore relies only on queue and history. When
+ComfyUI answers both reads, the run was acknowledged and is `queued`, `running`
+or `cancelling`, and the prompt is absent from the queue and has no history
+entry on two looks half a second apart, the run settles as `lost` with a
+`run_lost` event (with the previous status) and a `run_lost` live event. The
+run records a structured `lost_reason` (migration 19, `runs.lost_reason`),
+exposed on the run and event snapshots: `prompt_absent`, or
+`cancellation_unconfirmed` when the run was `cancelling`. Clients choose their
+wording from the reason, never from `error`. History is read after the queue, and ComfyUI moves a
+prompt from the queue to the history atomically, so a prompt that finished
+between the reads is found in the history and is never settled as lost. A prompt
+removed from the queue by someone else, or a history cleared by an operator,
+looks the same and is also `lost`, so no surface presents a restart or crash
+as the only cause.
+
+`lost` is terminal and means the outcome is unknown: the prompt may have run
+and produced files that GenAImage has no record of, so it is neither `failed`
+nor `cancelled`, never successful, and is never resubmitted. A `cancelling` run
+that vanishes settles as `lost` too, with reason `cancellation_unconfirmed`; it
+is never reported as `cancelled` without ComfyUI's evidence. Settlement is one compare-and-set from a non-terminal status. A
+result committed first wins; a result that appears after settlement (for
+example from a history that was not really empty) is never adopted, and no
+outputs are attached: reconcile of a terminal run reads nothing from ComfyUI.
+Re-run deliberately if the image is still wanted. An unreadable ComfyUI
+(connection error, timeout, HTTP error or an unparsable answer) never settles
+a run.
+
+The monitor polls every second while ComfyUI answers. When a poll fails it
+records one `backend_unreachable` event and one live `run_progress` carrying
+that backend event type, then retries with a doubling delay (1, 2, 4, 8, 16 and
+at most 30 seconds). The first answer afterwards records `backend_recovered`
+and resets the delay. After 15 minutes without an answer it records
+`monitor_stopped`, logs a warning and ends without settling the run; reconcile
+it once ComfyUI is back. The WebSocket reconnects separately and only carries
+advisory progress, and a run of repeated `websocket_error` or
+`websocket_closed` events is recorded once. `Harness::with_monitor_policy`
+changes these bounds, for tests.
+
+The outage bound is the only time bound: a run on a reachable ComfyUI that
+never resolves (neither queued, finished nor gone) is polled every second until
+it does. At server start the listener starts a monitor for every run an earlier
+process left `queued`, `running` or `cancelling`, so a GenAImage restart
+combined with a ComfyUI crash also settles.
 
 ComfyUI denotes absent history with an empty object; unexpected envelopes
 are inconclusive. Success requires valid output references and either positive
@@ -1165,7 +1215,9 @@ reads may retry, but an ambiguous prompt submission remains
 retrying. If neither source identifies the prompt, leave the submission unknown.
 Cancellation is confirmed only by evidence for the target prompt, such as
 history recording an interruption. A queue/history gap or deletion request
-acknowledgement alone leaves the run in `cancelling`. If a cancellation POST
+acknowledgement alone leaves the run in `cancelling` until the prompt appears
+in history (cancelled, failed or completed) or has vanished from queue and
+history, which settles it as `lost` rather than `cancelled`. If a cancellation POST
 may have reached ComfyUI but its acknowledgement was lost, the run stays in
 `cancelling` and records `cancellation_unknown`. Only a definitely unsent or
 explicitly rejected request restores the previous state. Reconcile before

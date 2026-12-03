@@ -33,14 +33,14 @@ for client commands and select that instance with `--server`. The retired
 | `4` | The server returned problem details. |
 | `5` | Another API client failure, such as an invalid URL, transport failure, or unexpected response. |
 | `6` | A completed health or validation check returned a negative result. |
-| `7` | A submission failed, or the run being waited on failed or was cancelled. |
+| `7` | A submission failed, or the run being waited on failed, was cancelled or was lost. Scripts tell these apart through the JSON `status`. |
 | `8` | The submission outcome is unconfirmed. Reconcile before considering another submission. |
 | `9` | The observation deadline or a run-status request deadline expired. |
 | `10` | A model pull failed or was cancelled. |
 
 For the server-backed commands below, `--json` writes one compact JSON value
 and a newline to stdout for a completed command, including a negative check
-(`6`) or a failed or cancelled run observed by a waiter (`7`). Command errors
+(`6`) or a failed, cancelled or lost run observed by a waiter (`7`). Command errors
 instead write one JSON object and a newline to
 stderr, leaving stdout empty:
 
@@ -274,7 +274,14 @@ updated_at, completed_at}`, with optional `node_warnings` and `character` (`{id,
 contains the effective values; timestamps are RFC 3339 and `error` and
 `completed_at` may be null. Statuses are `created`, `submitting`,
 `unknown_submission`, `queued`, `running`, `completed`, `failed`, `cancelling`,
-and `cancelled`.
+`cancelled` and `lost`. `lost` is terminal: ComfyUI no longer holds the prompt
+(for example after a restart or crash, or a cleared or pruned history), so its
+outcome is unknown, no outputs were recorded and it was not resubmitted.
+`lost_reason` is `prompt_absent`, or `cancellation_unconfirmed` when a
+cancellation had been requested and was never confirmed (the run is still not
+`cancelled`); `error` says so. `run --wait` and `jobs wait` end with exit `7`
+and the `lost` record. Older GenAImage binaries cannot read a `lost` run: see
+[downgrading](troubleshooting.md#downgrading-after-a-run-was-lost).
 
 - **`run <ID> [--preset <NAME>] [--checkpoint-profile <ID>] [--set NAME=JSON]… [--image NAME=PATH]… [--version <VERSION>] [--character <ID:VERSION>] [--wait [--timeout <SECONDS>]]`**
   submits the server catalogue workflow once and prints its run record. Explicit
@@ -307,7 +314,7 @@ and `cancelled`.
 - **`jobs wait <RUN_ID> [--timeout <SECONDS>]`** waits for an existing run without submitting or
   reconciling it. Like `run --wait`, it writes human progress to stderr and
   only the final run record to stdout. JSON mode suppresses progress and
-  emits exactly one final record for `completed`, `failed`, or `cancelled`.
+  emits exactly one final record for `completed`, `failed`, `cancelled` or `lost`.
   An unconfirmed run stops the wait with exit `8`. Both waits check the
   run's current state if SSE is interrupted and poll while it remains active.
   Each status request has a 5-second deadline. Both waits have a 600-second

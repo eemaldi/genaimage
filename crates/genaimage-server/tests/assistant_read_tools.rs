@@ -331,6 +331,41 @@ async fn completed_run(
 }
 
 #[tokio::test]
+async fn run_status_reports_a_run_lost_to_a_comfyui_restart_without_outputs() {
+    let (api, _llm) = start().await;
+    install_workflow(&api);
+    let response = api
+        .request(Method::POST, "/api/v1/runs")
+        .header("Idempotency-Key", "read-lost")
+        .json(
+            &json!({"workflow": "contract-workflow", "preset": "fast", "parameters": {"seed": 99}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    let run: Value = response.json().await.unwrap();
+    let run_id = run["id"].as_str().unwrap();
+    *api.fake.prompt_id.lock().unwrap() = None;
+
+    let status = invoke(&api, "run_status", json!({"run_id": run_id}))
+        .await
+        .unwrap();
+    assert_eq!(status["status"], "lost");
+    assert_eq!(status["outputs"], json!([]));
+    assert!(status["error"]
+        .as_str()
+        .unwrap()
+        .contains("no longer holds"));
+    assert_eq!(status["lost_reason"], "prompt_absent");
+    assert!(status["note"].as_str().unwrap().contains("not resubmitted"));
+    let lost = invoke(&api, "list_runs", json!({"status": "lost"}))
+        .await
+        .unwrap();
+    assert_eq!(lost["runs"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn runs_and_outputs_are_bounded_filtered_and_metadata_only() {
     let (api, _llm) = start().await;
     install_workflow(&api);

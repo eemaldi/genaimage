@@ -14,7 +14,7 @@
   type Output = components['schemas']['OutputResponse'];
   type Run = components['schemas']['RunResponse'];
   type Batch = components['schemas']['BatchResponse'];
-  const finished = new Set(['completed', 'failed', 'cancelled']);
+  const finished = new Set(['completed', 'failed', 'cancelled', 'lost']);
 
   let {
     generation,

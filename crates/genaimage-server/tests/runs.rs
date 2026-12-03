@@ -346,7 +346,7 @@ async fn rerun_refuses_migrated_completed_run_even_with_indexed_manifest() {
     let path = &api.core.config().state_database;
     let db = rusqlite::Connection::open(path).unwrap();
     db.execute_batch(
-        "ALTER TABLE runs DROP COLUMN derived_from; ALTER TABLE assistant_tool_confirmations DROP COLUMN tier; ALTER TABLE assistant_messages DROP COLUMN attachments_json; DROP TRIGGER runs_character_link_insert; DROP TRIGGER runs_character_link_no_replace; DROP TRIGGER runs_character_link_update; DROP INDEX runs_linked_character_idx; ALTER TABLE runs DROP COLUMN linked_character_spec_version; ALTER TABLE runs DROP COLUMN linked_character_id; DROP TABLE character_idempotency_keys; DROP TABLE character_output_decisions; DROP TABLE character_references; DROP TABLE character_spec_versions; DROP TABLE characters; DROP INDEX runs_batch_item_idx; ALTER TABLE runs DROP COLUMN batch_index; ALTER TABLE runs DROP COLUMN batch_id; DROP TABLE batch_items; DROP TABLE batches; 
+        "ALTER TABLE runs DROP COLUMN lost_reason; ALTER TABLE runs DROP COLUMN derived_from; ALTER TABLE assistant_tool_confirmations DROP COLUMN tier; ALTER TABLE assistant_messages DROP COLUMN attachments_json; DROP TRIGGER runs_character_link_insert; DROP TRIGGER runs_character_link_no_replace; DROP TRIGGER runs_character_link_update; DROP INDEX runs_linked_character_idx; ALTER TABLE runs DROP COLUMN linked_character_spec_version; ALTER TABLE runs DROP COLUMN linked_character_id; DROP TABLE character_idempotency_keys; DROP TABLE character_output_decisions; DROP TABLE character_references; DROP TABLE character_spec_versions; DROP TABLE characters; DROP INDEX runs_batch_item_idx; ALTER TABLE runs DROP COLUMN batch_index; ALTER TABLE runs DROP COLUMN batch_id; DROP TABLE batch_items; DROP TABLE batches; 
         ALTER TABLE runs DROP COLUMN rerun_of;
         ALTER TABLE runs DROP COLUMN workflow_manifest_sha256;
         ALTER TABLE runs DROP COLUMN preflight_sha256; ALTER TABLE runs DROP COLUMN resolved_workflow_sha256;
@@ -990,7 +990,7 @@ async fn shutdown_rolls_back_unsent_cancellation_and_records_uncertain_send() {
 }
 
 #[tokio::test]
-async fn rejected_deletion_rolls_back_but_lost_acknowledgement_stays_cancelling() {
+async fn rejected_deletion_rolls_back_but_lost_acknowledgement_is_never_a_confirmed_cancellation() {
     let api = ApiHarness::start_with_backend_timeout(1).await;
     install_workflow(&api);
     let submitted = run(
@@ -1027,9 +1027,17 @@ async fn rejected_deletion_rolls_back_but_lost_acknowledgement_stays_cancelling(
         .await;
     assert_eq!(
         reconciled.status,
-        RunStatus::Cancelling,
-        "absence from queue and history does not confirm cancellation"
+        RunStatus::Lost,
+        "absence from queue and history settles as lost, never as cancelled"
     );
+    assert_eq!(
+        reconciled.lost_reason,
+        Some(genaimage_api::LostReason::CancellationUnconfirmed)
+    );
+    assert!(reconciled
+        .error
+        .unwrap()
+        .contains("cancellation was requested"));
     assert_eq!(api.fake.delete_calls.load(Ordering::SeqCst), 2);
     api.shutdown().await;
 }
@@ -1129,5 +1137,133 @@ async fn resolved_workflow_verifies_submission_digest_and_supports_legacy_runs()
         .unwrap();
     let problem = ApiHarness::assert_problem(response, StatusCode::NOT_FOUND).await;
     assert!(!problem.recovery.contains("completion manifest"));
+    api.shutdown().await;
+}
+
+fn forget_prompt(api: &ApiHarness) {
+    *api.fake.prompt_id.lock().unwrap() = None;
+}
+
+#[tokio::test]
+async fn a_comfyui_restart_settles_the_run_as_lost_and_a_late_result_cannot_reopen_it() {
+    let api = ApiHarness::start().await;
+    install_workflow(&api);
+    let mut subscription = api.subscribe();
+    let submitted = run(
+        submit(&api, "restart", &request()).await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let path = format!("{RUNS}/{}", submitted.id);
+    api.fake.running.store(true, Ordering::SeqCst);
+    ApiHarness::await_event(
+        &mut subscription,
+        DEADLINE,
+        |e| matches!(&e.event, Event::RunStarted { run } if run.id == submitted.id),
+    )
+    .await;
+
+    forget_prompt(&api);
+    ApiHarness::await_event(
+        &mut subscription,
+        DEADLINE,
+        |e| matches!(&e.event, Event::RunLost { run } if run.id == submitted.id),
+    )
+    .await;
+    let lost: RunResponse = api.get_json(&path).await;
+    assert_eq!(lost.status, RunStatus::Lost);
+    assert_eq!(
+        lost.lost_reason,
+        Some(genaimage_api::LostReason::PromptAbsent)
+    );
+    assert!(lost.error.unwrap().contains("no longer holds"));
+    let listed: RunListResponse = api.get_json(&format!("{RUNS}?status=lost")).await;
+    assert_eq!(listed.runs.len(), 1);
+    let events: RunEventsResponse = api.get_json(&format!("{path}/events")).await;
+    assert!(events.events.iter().any(|e| e.event_type == "run_lost"));
+
+    *api.fake.prompt_id.lock().unwrap() = Some(submitted.prompt_id.clone());
+    api.fake.complete.store(true, Ordering::SeqCst);
+    let reconciled = api
+        .core
+        .reconcile(&submitted.id)
+        .await
+        .expect("reconcile a lost run");
+    assert_eq!(
+        reconciled.outcome,
+        genaimage_core::orchestrator::ReconcileOutcome::Terminal
+    );
+    assert!(reconciled.outputs.is_empty());
+    let still: RunResponse = api.get_json(&path).await;
+    assert_eq!(still.status, RunStatus::Lost);
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
+    api.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unreachable_comfyui_delays_but_never_settles_a_run() {
+    let api = ApiHarness::start().await;
+    install_workflow(&api);
+    let mut subscription = api.subscribe();
+    let submitted = run(
+        submit(&api, "outage", &request()).await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let path = format!("{RUNS}/{}", submitted.id);
+    api.fake.queue_unavailable.store(true, Ordering::SeqCst);
+    ApiHarness::await_event(&mut subscription, Duration::from_secs(20), |e| {
+        matches!(&e.event, Event::RunProgress { backend_event: Some(event), .. }
+            if event.event_type == "backend_unreachable")
+    })
+    .await;
+    let waiting: RunResponse = api.get_json(&path).await;
+    assert_eq!(waiting.status, RunStatus::Queued);
+
+    api.fake.queue_unavailable.store(false, Ordering::SeqCst);
+    api.fake.complete.store(true, Ordering::SeqCst);
+    ApiHarness::await_event(
+        &mut subscription,
+        Duration::from_secs(20),
+        |e| matches!(&e.event, Event::RunCompleted { run } if run.id == submitted.id),
+    )
+    .await;
+    ApiHarness::await_event(&mut subscription, Duration::from_secs(20), |e| {
+        matches!(&e.event, Event::RunProgress { backend_event: Some(event), .. }
+            if event.event_type == "backend_recovered")
+    })
+    .await;
+    let events: RunEventsResponse = api.get_json(&format!("{path}/events")).await;
+    let kinds: Vec<&str> = events
+        .events
+        .iter()
+        .map(|e| e.event_type.as_str())
+        .collect();
+    assert!(kinds.contains(&"backend_unreachable") && kinds.contains(&"backend_recovered"));
+    api.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_server_restart_resumes_monitoring_so_a_run_lost_meanwhile_settles() {
+    let mut api = ApiHarness::start().await;
+    install_workflow(&api);
+    let submitted = run(
+        submit(&api, "across-restart", &request()).await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    api.restart().await;
+    // ComfyUI forgot the prompt while GenAImage was down.
+    forget_prompt(&api);
+    let mut subscription = api.subscribe();
+    ApiHarness::await_event(
+        &mut subscription,
+        Duration::from_secs(10),
+        |e| matches!(&e.event, Event::RunLost { run } if run.id == submitted.id),
+    )
+    .await;
+    let lost: RunResponse = api.get_json(&format!("{RUNS}/{}", submitted.id)).await;
+    assert_eq!(lost.status, RunStatus::Lost);
+    assert_eq!(api.fake.prompt_calls.load(Ordering::SeqCst), 1);
     api.shutdown().await;
 }

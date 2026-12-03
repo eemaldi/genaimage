@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { lostCopy } from '../../lib/lost';
   import { api, ApiProblemError } from '../../lib/api/client';
   import { events, type EventEnvelope } from '../../lib/api/events';
   import type { components } from '../../lib/api/schema';
@@ -375,6 +376,7 @@
       'run_failed',
       'run_cancelled',
       'run_unknown_submission',
+      'run_lost',
     ] as const;
     const cleanup = types.map((type) =>
       events.on(type, (event: EventEnvelope) => {
@@ -696,6 +698,9 @@
         </li>{/each}
     </ol>{:else}<p>No recorded events available.</p>{/if}
   <h2>Actions</h2>
+  {#if run.status === 'lost'}<p>
+      {lostCopy(run)} Re-run it only if you still want it.
+    </p>{/if}
   {#if run.status === 'unknown_submission'}<p>
       This submission is uncertain. <a href="#/jobs">Reconcile in Jobs</a>
       before submitting a new run.

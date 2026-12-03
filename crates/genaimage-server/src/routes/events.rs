@@ -38,7 +38,7 @@ fn invalid_cursor() -> Problem {
     get, path = "/events",
     operation_id = "events_events",
     tag = "events",
-    description = "SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments.",
+    description = "SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, run_lost, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments.",
     params(EventQuery, ("Last-Event-ID" = Option<String>, Header, description = "Unsigned decimal replay cursor")),
     responses(
         (status = 200, description = "SSE frames; JSON data is EventEnvelope or ResyncEvent", body = String, content_type = "text/event-stream"),
@@ -178,6 +178,7 @@ fn kind_and_run(event: &CoreEvent) -> (&'static str, Option<&str>) {
         CoreEvent::RunFailed { run } => ("run_failed", Some(&run.id)),
         CoreEvent::RunCancelled { run } => ("run_cancelled", Some(&run.id)),
         CoreEvent::RunUnknownSubmission { run } => ("run_unknown_submission", Some(&run.id)),
+        CoreEvent::RunLost { run } => ("run_lost", Some(&run.id)),
         CoreEvent::BackendHealthChanged { .. } => ("backend_health_changed", None),
         CoreEvent::SettingsChanged { .. } => ("settings_changed", None),
     }

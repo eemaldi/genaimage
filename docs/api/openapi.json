@@ -2089,6 +2089,24 @@
           },
           {
             "properties": {
+              "run": {
+                "$ref": "#/components/schemas/EventRun"
+              },
+              "type": {
+                "enum": [
+                  "run_lost"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "run",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
               "backend": {
                 "type": "string"
               },
@@ -2259,6 +2277,16 @@
           },
           "id": {
             "type": "string"
+          },
+          "lost_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LostReason"
+              }
+            ]
           },
           "manifest_path": {
             "type": [
@@ -2578,6 +2606,14 @@
           "present",
           "missing",
           "not_configured"
+        ],
+        "type": "string"
+      },
+      "LostReason": {
+        "description": "Why a run settled as `lost`.",
+        "enum": [
+          "prompt_absent",
+          "cancellation_unconfirmed"
         ],
         "type": "string"
       },
@@ -3772,6 +3808,17 @@
           "id": {
             "type": "string"
           },
+          "lost_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LostReason",
+                "description": "Present only when `status` is `lost`."
+              }
+            ]
+          },
           "node_warnings": {
             "description": "Node diagnostics from an accepted submission, if any."
           },
@@ -3834,7 +3881,8 @@
           "completed",
           "failed",
           "cancelling",
-          "cancelled"
+          "cancelled",
+          "lost"
         ],
         "type": "string"
       },
@@ -10809,7 +10857,7 @@
     },
     "/api/v1/events": {
       "get": {
-        "description": "SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments.",
+        "description": "SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, run_lost, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments.",
         "operationId": "events_events",
         "parameters": [
           {
@@ -10937,7 +10985,7 @@
         ]
       },
       "head": {
-        "description": "SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments.",
+        "description": "SSE event names: run_queued, run_started, run_progress, run_output, run_completed, run_failed, run_cancelled, run_unknown_submission, run_lost, backend_health_changed, settings_changed; resync terminates the stream. Pass bus_id with the replay cursor to detect server restarts even when the numeric ID is still in range. Ordinary data uses the EventEnvelope schema; resync data uses the ResyncEvent schema (see components/schemas). Connected and heartbeat frames are comments.",
         "operationId": "events_events_head",
         "parameters": [
           {

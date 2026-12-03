@@ -31,6 +31,7 @@
     'run_failed',
     'run_cancelled',
     'run_unknown_submission',
+    'run_lost',
   ] as const;
   const connection = events.status;
   const date = new Intl.DateTimeFormat('en-GB', {
@@ -39,6 +40,9 @@
   });
 
   let batch = $state.raw<Batch>();
+  const lostRuns = $derived(
+    batch?.items.filter((item) => item.run_status === 'lost').length ?? 0,
+  );
   let loadError = $state.raw<unknown>();
   let notice = $state('');
   let resumeProblem = $state<Problem>();
@@ -203,6 +207,14 @@
           href={`#/jobs?batch=${encodeURIComponent(batch.id)}&status=unknown_submission`}
           >Jobs</a
         >.
+      </p>
+    {/if}
+    {#if lostRuns}
+      <p>
+        {lostRuns} of the sent runs {lostRuns === 1 ? 'was' : 'were'} lost: ComfyUI
+        no longer holds {lostRuns === 1 ? 'it' : 'them'}. Their outcome is
+        unknown, no outputs were recorded and they were not resubmitted. Open a
+        run for its reason.
       </p>
     {/if}
   </section>

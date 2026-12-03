@@ -10,7 +10,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::time::{interval, Duration};
+use tokio::time::{sleep, Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -21,11 +21,13 @@ use crate::{
     checkpoint_profiles::LayeredBindings,
     config::{ResolvedConfig, SettingsUpdate},
     event::RunLockKind,
-    image_backend::{BackendHealth, HistoryOutcome, ImageBackend, PromptResponse, UploadResponse},
+    image_backend::{
+        BackendEvent, BackendHealth, HistoryOutcome, ImageBackend, PromptResponse, UploadResponse,
+    },
     media,
     persistence::{
-        database_matches_settings, BatchLink, NewRun, OutputRecord, RunEvent, RunRecord,
-        RunRepository, RunStatus, SubmissionReservation,
+        database_matches_settings, BatchLink, LostReason, NewRun, OutputRecord, RunEvent,
+        RunRecord, RunRepository, RunStatus, SubmissionReservation,
     },
     uploads::{detected_type, UploadMetadata, UploadStore},
     workflow::{
@@ -36,7 +38,9 @@ use crate::{
 };
 
 mod batches;
+mod settle;
 pub use batches::{BatchCreation, BatchDriver, RunObserver};
+pub use settle::MonitorPolicy;
 
 /// Where long-lived work started on behalf of a request, such as the driver
 /// of an assistant's variation batch, runs: on a task the host tracks and
@@ -363,6 +367,7 @@ pub struct Harness {
     last_health: Arc<Mutex<Option<Value>>>,
     database_identity: PathBuf,
     task_host: Arc<std::sync::OnceLock<Arc<dyn TaskHost>>>,
+    monitor: MonitorPolicy,
 }
 
 impl std::fmt::Debug for Harness {
@@ -410,6 +415,7 @@ impl Harness {
             events,
             last_health: Arc::new(Mutex::new(None)),
             task_host: Arc::default(),
+            monitor: MonitorPolicy::default(),
             database_identity,
         })
     }
@@ -2068,6 +2074,16 @@ impl Harness {
             )));
         }
         match history.outcome {
+            HistoryOutcome::NotFound
+                if !queued
+                    && run.prompt_id == prompt_id
+                    && matches!(
+                        run.status,
+                        RunStatus::Queued | RunStatus::Running | RunStatus::Cancelling
+                    ) =>
+            {
+                self.settle_if_lost(&run, deadline).await?;
+            }
             HistoryOutcome::NotFound | HistoryOutcome::Unresolved => {}
             HistoryOutcome::Completed if history.outputs.is_empty() => {}
             HistoryOutcome::Cancelled => {
@@ -2272,16 +2288,24 @@ impl Harness {
             _ = &mut stopped => return Ok(initial),
             result = self.backend.monitor_events(&initial.client_id) => result?,
         };
-        let mut poll = interval(Duration::from_secs(1));
-        poll.tick().await;
+        let policy = self.monitor;
+        let poll = sleep(policy.poll);
+        tokio::pin!(poll);
+        let mut outage: Option<(Instant, u32)> = None;
         let mut events_open = true;
+        let mut socket_noise = false;
         loop {
             tokio::select! {
                 _ = &mut stopped => return repository.get(run_id).await,
                 event = monitor.recv(), if events_open => {
                     if let Some(event) = event {
-                        let relevant = event.prompt_id.as_deref().is_none()
-                            || event.prompt_id.as_deref() == Some(initial.prompt_id.as_str());
+                        // A WebSocket that cannot connect repeats the same event at every
+                        // reconnect; only the first of a run of them is recorded.
+                        let noise = matches!(event.event_type.as_str(), "websocket_error" | "websocket_closed");
+                        let repeated = noise && std::mem::replace(&mut socket_noise, true);
+                        socket_noise &= noise;
+                        let relevant = !repeated && (event.prompt_id.as_deref().is_none()
+                            || event.prompt_id.as_deref() == Some(initial.prompt_id.as_str()));
                         if relevant {
                             repository.record_event(
                                 run_id,
@@ -2296,19 +2320,75 @@ impl Harness {
                         events_open = false;
                     }
                 }
-                _ = poll.tick() => {
-                    let result = if let Some((_, deadline)) = stop {
-                        self.reconcile_with_audit(run_id, deadline, false, &|_| {}).await?
+                () = &mut poll => {
+                    let reconciled = if let Some((_, deadline)) = stop {
+                        self.reconcile_with_audit(run_id, deadline, false, &|_| {}).await
                     } else {
-                        self.reconcile_in_task(run_id, false).await?
+                        self.reconcile_in_task(run_id, false).await
                     };
-                    self.events.publish(Event::RunProgress { run: result.run.clone(), backend_event: None });
-                    if result.run.status.is_terminal() {
-                        return Ok(result.run);
-                    }
+                    let delay = match reconciled {
+                        Ok(result) => {
+                            if outage.take().is_some() {
+                                let message = format!("{} answered again; monitoring continues", self.backend.name());
+                                self.record_monitor_event(run_id, "backend_recovered", message, Value::Null, true).await?;
+                            }
+                            self.events.publish(Event::RunProgress { run: result.run.clone(), backend_event: None });
+                            if result.run.status.is_terminal() {
+                                return Ok(result.run);
+                            }
+                            policy.poll
+                        }
+                        Err(error) if settle::is_transient(&error) => {
+                            let (since, failures) = outage.get_or_insert_with(|| (Instant::now(), 0));
+                            if *failures == 0 {
+                                let message = format!("{} could not be read: {error}; retrying with back-off", self.backend.name());
+                                self.record_monitor_event(run_id, "backend_unreachable", message, json!({"error": error.to_string()}), true).await?;
+                            }
+                            if since.elapsed() >= policy.give_up {
+                                let message = format!("{} stayed unreadable for {} seconds; the run was left as it is and is not settled. Reconcile it once {} is back", self.backend.name(), policy.give_up.as_secs(), self.backend.name());
+                                self.record_monitor_event(run_id, "monitor_stopped", message, json!({"error": error.to_string()}), false).await?;
+                                return Err(error);
+                            }
+                            *failures = failures.saturating_add(1);
+                            policy.delay_after(*failures - 1)
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    poll.as_mut().reset(Instant::now() + delay);
                 }
             }
         }
+    }
+
+    async fn record_monitor_event(
+        &self,
+        run_id: &str,
+        event_type: &str,
+        message: String,
+        payload: Value,
+        publish: bool,
+    ) -> Result<()> {
+        let repository = self.repository.as_async();
+        repository
+            .record_event(run_id, event_type, Some(&message), &payload)
+            .await?;
+        if publish {
+            let run = repository.get(run_id).await?;
+            let backend_event = BackendEvent {
+                event_type: event_type.to_owned(),
+                prompt_id: Some(run.prompt_id.clone()),
+                node_id: None,
+                value: None,
+                maximum: None,
+                message: Some(message),
+                raw: payload,
+            };
+            self.events.publish(Event::RunProgress {
+                run,
+                backend_event: Some(backend_event),
+            });
+        }
+        Ok(())
     }
 
     pub async fn cancel(&self, run_id: &str) -> Result<RunRecord> {
@@ -2833,5 +2913,7 @@ fn visit_files(
 
 #[cfg(test)]
 mod batch_tests;
+#[cfg(test)]
+mod lost_tests;
 #[cfg(test)]
 mod tests;

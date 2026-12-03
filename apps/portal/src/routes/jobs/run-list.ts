@@ -11,6 +11,7 @@ const eventTypes = [
   'run_failed',
   'run_cancelled',
   'run_unknown_submission',
+  'run_lost',
 ] as const;
 type RunEvent = Extract<EventEnvelope, { type: (typeof eventTypes)[number] }>;
 export type RunRow = {

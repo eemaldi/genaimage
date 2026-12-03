@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { lostAnnouncement } from '../../lib/lost';
   import { SvelteMap } from 'svelte/reactivity';
   import {
     api,
@@ -33,6 +34,7 @@
     { value: 'failed', label: 'Failed' },
     { value: 'cancelling', label: 'Cancelling' },
     { value: 'cancelled', label: 'Cancelled' },
+    { value: 'lost', label: 'Lost' },
   ];
   const healthLabels: Record<Health['self'], string> = {
     ok: 'OK',
@@ -126,6 +128,7 @@
       completed: 'completed',
       failed: 'failed',
       cancelled: 'cancelled',
+      lost: lostAnnouncement(run),
       unknown_submission: 'needs reconciliation. Go to Jobs',
     };
     const label = labels[run.status];
@@ -331,6 +334,7 @@
       'run_failed',
       'run_cancelled',
       'run_unknown_submission',
+      'run_lost',
     ] as const satisfies readonly EventType[];
     const stops = runTypes.map((type) =>
       events.on(type, (event) => {

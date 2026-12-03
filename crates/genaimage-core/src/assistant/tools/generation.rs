@@ -428,7 +428,7 @@ impl AssistantTool for CancelRunTool {
     }
 
     fn description(&self) -> &str {
-        "Ask ComfyUI to stop one queued or running run, after the user confirms. The confirmation card shows the run, its workflow and its current status. A run that already finished (completed, failed or cancelled) cannot be cancelled and is refused. A successful result means the cancellation was requested and the run is now cancelling; it is cancelled only when run_status says so. If the outcome is unknown, check run_status and never retry blindly."
+        "Ask ComfyUI to stop one queued or running run, after the user confirms. The confirmation card shows the run, its workflow and its current status. A run that already finished (completed, failed, cancelled or lost) cannot be cancelled and is refused. A successful result means the cancellation was requested and the run is now cancelling; it is cancelled only when run_status says so. If the outcome is unknown, check run_status and never retry blindly."
     }
 
     fn json_schema(&self) -> Value {

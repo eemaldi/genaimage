@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::{characters::CharacterLink, workflow::GenerationMode, HarnessError, Result};
 
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +36,8 @@ pub enum RunStatus {
     Failed,
     Cancelling,
     Cancelled,
+    /// ComfyUI no longer knows the prompt; its outcome is unknown and it is never resubmitted.
+    Lost,
 }
 
 impl RunStatus {
@@ -50,11 +52,15 @@ impl RunStatus {
             Self::Failed => "failed",
             Self::Cancelling => "cancelling",
             Self::Cancelled => "cancelled",
+            Self::Lost => "lost",
         }
     }
 
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Lost
+        )
     }
 
     pub fn is_trackable(self) -> bool {
@@ -75,8 +81,38 @@ impl RunStatus {
             "failed" => Ok(Self::Failed),
             "cancelling" => Ok(Self::Cancelling),
             "cancelled" => Ok(Self::Cancelled),
+            "lost" => Ok(Self::Lost),
             _ => Err(HarnessError::Database(format!(
                 "unknown persisted run status '{value}'"
+            ))),
+        }
+    }
+}
+
+/// Why a run settled as `lost`; recorded with the status in one update.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LostReason {
+    /// ComfyUI holds the prompt in neither queue nor history.
+    PromptAbsent,
+    /// The same, but a cancellation had been requested and never confirmed.
+    CancellationUnconfirmed,
+}
+
+impl LostReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PromptAbsent => "prompt_absent",
+            Self::CancellationUnconfirmed => "cancellation_unconfirmed",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self> {
+        match value {
+            "prompt_absent" => Ok(Self::PromptAbsent),
+            "cancellation_unconfirmed" => Ok(Self::CancellationUnconfirmed),
+            _ => Err(HarnessError::Database(format!(
+                "unknown persisted lost reason '{value}'"
             ))),
         }
     }
@@ -105,6 +141,9 @@ pub struct RunRecord {
     pub preflight_sha256: Option<String>,
     pub generation_mode: GenerationMode,
     pub status: RunStatus,
+    /// Set only on a `lost` run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_reason: Option<LostReason>,
     pub parameters: Value,
     pub output_dir: String,
     pub manifest_path: Option<String>,
@@ -566,6 +605,29 @@ impl RunRepository {
                         now.to_rfc3339(),
                         completed_at
                     ],
+                    map_run,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Settle a non-terminal run as `lost` with its reason, only if it still
+    /// has the observed status.
+    pub fn compare_and_set_lost(
+        &self,
+        run_id: &str,
+        expected: RunStatus,
+        reason: LostReason,
+        error: &str,
+    ) -> Result<Option<RunRecord>> {
+        self.guarded(|connection| {
+            let now = Utc::now().to_rfc3339();
+            Ok(connection
+                .query_row(
+                    "UPDATE runs SET status = 'lost', lost_reason = ?3, error = ?4,
+                        updated_at = ?5, completed_at = COALESCE(completed_at, ?5)
+                     WHERE id = ?1 AND status = ?2 RETURNING *",
+                    params![run_id, expected.as_str(), reason.as_str(), error, now],
                     map_run,
                 )
                 .optional()?)
@@ -1299,6 +1361,7 @@ const MIGRATION_17: &str = r#"
 const MIGRATION_18: &str = r#"
     ALTER TABLE runs ADD COLUMN derived_from TEXT REFERENCES runs(id);
 "#;
+const MIGRATION_19: &str = "ALTER TABLE runs ADD COLUMN lost_reason TEXT;";
 const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
     MIGRATION_1,
@@ -1318,6 +1381,7 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_16,
     MIGRATION_17,
     MIGRATION_18,
+    MIGRATION_19,
 ];
 
 // The first version that must already contain each table before migration.
@@ -1344,6 +1408,7 @@ const EXPECTED_TABLES: [(&str, i64, &str); 19] = [
 ];
 
 const RUN_COLUMNS_BY_VERSION: &[(i64, &str)] = &[
+    (19, "SELECT lost_reason FROM runs LIMIT 0"),
     (18, "SELECT derived_from FROM runs LIMIT 0"),
     (
         17,
@@ -1730,6 +1795,18 @@ impl AsyncRunRepository {
         .await
     }
 
+    pub async fn compare_and_set_lost(
+        &self,
+        run_id: &str,
+        expected: RunStatus,
+        reason: LostReason,
+        error: &str,
+    ) -> Result<Option<RunRecord>> {
+        let (run_id, error) = (run_id.to_owned(), error.to_owned());
+        self.call(move |repo| repo.compare_and_set_lost(&run_id, expected, reason, &error))
+            .await
+    }
+
     pub(crate) async fn acknowledge_submission(
         &self,
         id: &str,
@@ -1815,6 +1892,11 @@ fn map_run(row: &Row<'_>) -> rusqlite::Result<RunRecord> {
         generation_mode: parse_generation_mode(&row.get::<_, String>("generation_mode")?)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
         status: RunStatus::parse(&row.get::<_, String>("status")?)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
+        lost_reason: row
+            .get::<_, Option<String>>("lost_reason")?
+            .map(|reason| LostReason::parse(&reason))
+            .transpose()
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
         parameters: parse_json_column(row, "parameters_json")?,
         output_dir: row.get("output_dir")?,
@@ -2130,7 +2212,7 @@ mod submission_tests {
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(
-            SCHEMA_VERSION, 18,
+            SCHEMA_VERSION, 19,
             "add an upgrade test for each new migration"
         );
 
@@ -2606,6 +2688,43 @@ mod submission_tests {
     }
 
     #[test]
+    fn migration_from_version_18_adds_an_empty_lost_reason_and_keeps_every_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        let connection = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..18] {
+            connection.execute_batch(migration).unwrap();
+        }
+        connection
+            .pragma_update(None, "user_version", 18_i64)
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO runs (id, prompt_id, client_id, workflow_id, workflow_version, workflow_sha256, generation_mode, status, parameters_json, output_dir, created_at, updated_at)
+                 VALUES ('old', 'p1', 'c', 'w', '1', 'h', 'generic', 'running', '{}', 'o', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let repository = RunRepository::open(&path).unwrap();
+        let old = repository.get("old").unwrap();
+        assert_eq!((old.status, old.lost_reason), (RunStatus::Running, None));
+        let lost = repository
+            .compare_and_set_lost("old", RunStatus::Running, LostReason::PromptAbsent, "gone")
+            .unwrap()
+            .unwrap();
+        assert_eq!(lost.lost_reason, Some(LostReason::PromptAbsent));
+        assert!(repository
+            .compare_and_set_lost("old", RunStatus::Running, LostReason::PromptAbsent, "x")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            repository.get("old").unwrap().error.as_deref(),
+            Some("gone")
+        );
+    }
+
+    #[test]
     fn migration_from_version_17_adds_an_empty_derived_from_and_keeps_every_run() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("state.sqlite3");
@@ -2661,7 +2780,7 @@ mod submission_tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, 19);
     }
 
     #[test]

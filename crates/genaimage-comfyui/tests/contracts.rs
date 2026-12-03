@@ -89,7 +89,7 @@ async fn fake_comfyui_run_survives_repository_reopen_and_materialises_output() {
 }
 
 #[tokio::test]
-async fn queue_deletion_acknowledgement_without_history_is_not_confirmation() {
+async fn queue_deletion_acknowledgement_without_history_is_not_a_confirmed_cancellation() {
     let temp = TempDir::new().expect("temp directory");
     let state = FakeComfyState::default();
     let fake = FakeComfyServer::start(state).await;
@@ -108,7 +108,12 @@ async fn queue_deletion_acknowledgement_without_history_is_not_confirmation() {
         .reconcile(&submitted.id)
         .await
         .expect("reconcile cancellation");
-    assert_eq!(reconciled.run.status, RunStatus::Cancelling);
+    assert_eq!(reconciled.run.status, RunStatus::Lost);
+    assert!(reconciled
+        .run
+        .error
+        .expect("reason")
+        .contains("never confirmed"));
 }
 
 #[tokio::test]

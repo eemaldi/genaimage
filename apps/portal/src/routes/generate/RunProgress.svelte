@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { lostCopy } from '../../lib/lost';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { api, ApiProblemError } from '../../lib/api/client';
   import { events } from '../../lib/api/events';
@@ -37,6 +38,7 @@
     'run_failed',
     'run_cancelled',
     'run_unknown_submission',
+    'run_lost',
   ] as const;
 
   $effect(() => {
@@ -185,6 +187,9 @@
         href="#/jobs?status=unknown_submission">Reconcile in Jobs</a
       > before starting another run.
     </p>
+  {/if}
+  {#if status === 'lost'}
+    <p>{lostCopy(row.run)}</p>
   {/if}
   {#if row.run.error}<p>{row.run.error}</p>{/if}
   {#if snapshotProblem}<ProblemDetails problem={snapshotProblem} />{/if}
