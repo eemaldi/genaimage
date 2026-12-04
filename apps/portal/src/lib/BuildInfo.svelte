@@ -2,11 +2,12 @@
   import { onMount } from 'svelte';
   import { loadBuildInfo, UPDATE_DOCS_URL, type BuildInfo } from './build-info';
 
+  let { refresh = false }: { refresh?: boolean } = $props();
   let build = $state<BuildInfo | null>();
 
   onMount(() => {
     let mounted = true;
-    void loadBuildInfo().then((value) => {
+    void loadBuildInfo(refresh).then((value) => {
       if (mounted) build = value;
     });
     return () => {
@@ -21,7 +22,7 @@
 <p class="build-info">
   {#if build}
     GenAImage {build.version} · commit
-    <code title={build.commit}>{shortCommit(build.commit)}</code> · built {build.date}
+    <code title={build.commit}>{shortCommit(build.commit)}</code> · commit date {build.commit_date}
   {:else if build === null}
     Build information unavailable
   {:else}
@@ -32,3 +33,9 @@
     >How to update</a
   >
 </p>
+{#if build?.commit === 'unknown'}
+  <p class="build-info">
+    Built without a commit. Rebuild with scripts/compose-up.sh (see How to
+    update).
+  </p>
+{/if}

@@ -9,7 +9,8 @@ export const UPDATE_DOCS_URL =
 let pending: Promise<BuildInfo | null> | undefined;
 
 /** The running build, or null when the server did not report one. */
-export function loadBuildInfo(): Promise<BuildInfo | null> {
+export function loadBuildInfo(refresh = false): Promise<BuildInfo | null> {
+  if (refresh) pending = undefined;
   pending ??= (async () => {
     try {
       return (await api.health()).build ?? null;

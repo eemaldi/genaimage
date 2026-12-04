@@ -51,8 +51,8 @@ fn every_crate_embeds_the_same_build() {
         genaimage_core::build_info::COMMIT
     );
     assert_eq!(
-        genaimage_api::build_info::DATE,
-        genaimage_core::build_info::DATE
+        genaimage_api::build_info::COMMIT_DATE,
+        genaimage_core::build_info::COMMIT_DATE
     );
     assert_eq!(
         genaimage_api::build_info::LONG_VERSION,
@@ -81,7 +81,7 @@ async fn health_reports_a_reachable_fake_and_emits_an_event() {
     let build = health.build.clone().unwrap();
     assert_eq!(build.version, genaimage_core::build_info::VERSION);
     assert_eq!(build.commit, genaimage_core::build_info::COMMIT);
-    assert_eq!(build.date, genaimage_core::build_info::DATE);
+    assert_eq!(build.commit_date, genaimage_core::build_info::COMMIT_DATE);
     let hints = health.hints.unwrap();
     assert!(hints.server.contains("GenAImage"));
     assert!(hints.image_backend.contains("comfyui.base_url"));

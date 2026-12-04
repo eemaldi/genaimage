@@ -51,7 +51,7 @@ pub(super) async fn health(State(state): State<AppState>) -> Json<HealthResponse
         build: Some(BuildInfo {
             version: build_info::VERSION.into(),
             commit: build_info::COMMIT.into(),
-            date: build_info::DATE.into(),
+            commit_date: build_info::COMMIT_DATE.into(),
         }),
         hints: Some(HealthHints {
             server: "Start the local GenAImage server and check its configuration.".into(),

@@ -237,10 +237,10 @@ fn build_check() -> DoctorCheck {
     DoctorCheck::ok(
         BUILD,
         format!(
-            "GenAImage {} (commit {}, built {}).",
+            "GenAImage {} (commit {}, commit date {}).",
             crate::build_info::VERSION,
             crate::build_info::COMMIT,
-            crate::build_info::DATE
+            crate::build_info::COMMIT_DATE
         ),
     )
 }

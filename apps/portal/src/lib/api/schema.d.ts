@@ -1570,8 +1570,8 @@ export interface components {
         BuildInfo: {
             /** @description Full git commit hash, or `unknown`. */
             commit: string;
-            /** @description UTC time from `SOURCE_DATE_EPOCH` or the commit, or `unknown`. */
-            date: string;
+            /** @description UTC `SOURCE_DATE_EPOCH`, else the git commit time when the commit came from git, or `unknown`; never a wall-clock build time. */
+            commit_date: string;
             version: string;
         };
         /**

@@ -65,8 +65,8 @@ pub struct BuildInfo {
     pub version: String,
     /// Full git commit hash, or `unknown`.
     pub commit: String,
-    /// UTC time from `SOURCE_DATE_EPOCH` or the commit, or `unknown`.
-    pub date: String,
+    /// UTC `SOURCE_DATE_EPOCH`, else the git commit time when the commit came from git, or `unknown`; never a wall-clock build time.
+    pub commit_date: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]

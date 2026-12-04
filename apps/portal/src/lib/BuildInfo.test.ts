@@ -15,13 +15,16 @@ afterEach(cleanup);
 test('shows version, short commit, date and the update link', async () => {
   const commit = '7b5a938d2c29ae428b6a1f3e166a066c7edaf80f';
   fake.health.mockResolvedValue({
-    build: { version: '0.1.0', commit, date: '2026-12-04T12:20:44Z' },
+    build: { version: '0.1.0', commit, commit_date: '2026-12-04T12:20:44Z' },
   });
   render(BuildInfo);
   const code = await screen.findByText('7b5a938');
   expect(code.getAttribute('title')).toBe(commit);
   expect(document.body.textContent).toContain('GenAImage 0.1.0');
-  expect(document.body.textContent).toContain('2026-12-04T12:20:44Z');
+  expect(document.body.textContent).toContain(
+    'commit date 2026-12-04T12:20:44Z',
+  );
+  expect(screen.queryByText(/Built without a commit/)).toBeNull();
   expect(
     screen.getByRole('link', { name: 'How to update' }).getAttribute('href'),
   ).toBe(UPDATE_DOCS_URL);
@@ -29,11 +32,16 @@ test('shows version, short commit, date and the update link', async () => {
 
 test('shows unknown as unknown', async () => {
   fake.health.mockResolvedValue({
-    build: { version: '0.1.0', commit: 'unknown', date: 'unknown' },
+    build: { version: '0.1.0', commit: 'unknown', commit_date: 'unknown' },
   });
   render(BuildInfo);
   expect(await screen.findByText('unknown', { selector: 'code' })).toBeTruthy();
-  expect(document.body.textContent).toContain('built unknown');
+  expect(document.body.textContent).toContain('commit date unknown');
+  expect(
+    screen.getByText(
+      /Built without a commit. Rebuild with scripts\/compose-up.sh/,
+    ),
+  ).toBeTruthy();
 });
 
 test.each([
@@ -43,4 +51,20 @@ test.each([
   fake.health.mockImplementation(response);
   render(BuildInfo);
   expect(await screen.findByText(/Build information unavailable/)).toBeTruthy();
+});
+
+test('a refreshing display asks the server again instead of using the cache', async () => {
+  fake.health.mockResolvedValue({
+    build: { version: '0.1.0', commit: 'abcdef1234', commit_date: 'unknown' },
+  });
+  render(BuildInfo);
+  await screen.findByText('abcdef1');
+  cleanup();
+  render(BuildInfo);
+  await screen.findByText('abcdef1');
+  expect(fake.health).toHaveBeenCalledTimes(1);
+  cleanup();
+  render(BuildInfo, { refresh: true });
+  await screen.findByText('abcdef1');
+  expect(fake.health).toHaveBeenCalledTimes(2);
 });

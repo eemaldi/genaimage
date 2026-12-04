@@ -13,7 +13,7 @@ commands below. ComfyUI is a separate process. `serve`, `config init` and
 | `--workspace <PATH>` | Select the workspace for `serve`; defaults to the current directory. |
 | `--config <PATH>` | Select the configuration file for `serve`, or the output path for `config init` (see [configuration discovery](setup.md)). |
 | `-h`, `--help` | Show help for the CLI or the selected command. |
-| `-V`, `--version` | Show the CLI version, git commit and build date (at the top level). |
+| `-V`, `--version` | Show the CLI version, git commit and commit date (at the top level). |
 
 Server-backed commands reject `--workspace`, `--config`, and a set
 `GENAIMAGE_CONFIG` (even if empty) with exit code `1`. Pass local options or

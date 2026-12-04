@@ -281,7 +281,7 @@
 </script>
 
 <h1>Settings</h1>
-<BuildInfo />
+<BuildInfo refresh />
 {#if loading}<p>Loading settings…</p>{/if}
 {#if problem}<ProblemDetails {problem} />{/if}
 {#if problem && !settings && !loading}<Button onclick={retryLoad}
