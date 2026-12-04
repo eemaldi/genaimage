@@ -49,6 +49,7 @@
     ok: 'success',
     unavailable: 'danger',
     not_configured: 'neutral',
+    unknown: 'warning',
   };
   const healthTone = (status: Health['self']): Tone =>
     healthTones[status] ?? 'warning';
