@@ -379,6 +379,46 @@ pub(super) async fn cancel(
 }
 
 #[utoipa::path(
+    patch, path = "/assistant/conversations/{id}",
+    operation_id = "assistant_conversations_rename",
+    tag = "assistant",
+    description = "Rename a conversation. The server also derives a title from the first user message while the title is still the default placeholder; a renamed title is never replaced.",
+    params(("id" = String, Path, description = "Conversation ID")),
+    request_body = api::RenameAssistantConversationRequest,
+    responses(
+        (status = 200, description = "Conversation renamed", body = api::AssistantConversationResponse),
+        (status = 400, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Conversation not found", body = api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 408, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 413, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 415, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 421, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 500, description = "Problem details", body = api::ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+pub(super) async fn rename(
+    State(state): State<AppState>,
+    id: Result<Path<String>, PathRejection>,
+    body: Result<Json<api::RenameAssistantConversationRequest>, JsonRejection>,
+) -> Result<Json<api::AssistantConversationResponse>, Problem> {
+    let id = parse_id(id)?;
+    let Json(body) = body.map_err(|error| {
+        Problem::new(
+            error.status(),
+            error.body_text(),
+            "Send application/json with a non-empty title.",
+        )
+    })?;
+    let conversation = state
+        .conversation_service()
+        .rename_conversation(&id, &body.title)
+        .await
+        .map_err(problem)?;
+    Ok(Json(conversation_response(conversation)))
+}
+
+#[utoipa::path(
     delete, path = "/assistant/conversations/{id}",
     operation_id = "assistant_conversations_delete",
     tag = "assistant",

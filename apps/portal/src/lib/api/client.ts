@@ -89,7 +89,7 @@ function preserveAbort(error: unknown, signal?: AbortSignal | null): void {
 }
 
 type Path = keyof paths;
-type Method = 'get' | 'put' | 'post';
+type Method = 'get' | 'put' | 'post' | 'patch';
 type Operation<P extends Path, M extends Method> = NonNullable<paths[P][M]>;
 type Params<P extends Path, M extends Method> = Pick<
   Operation<P, M>['parameters'],
@@ -225,6 +225,8 @@ export const outputMediaUrl = (id: string) =>
   apiUrl('/api/v1/outputs/{id}', { id });
 export const outputThumbnailUrl = (id: string, size: ThumbnailSize) =>
   apiUrl('/api/v1/outputs/{id}/thumbnail', { id }, { size });
+export const uploadContentUrl = (id: string) =>
+  apiUrl('/api/v1/uploads/{id}/content', { id });
 export const workflowThumbnailUrl = (id: string) =>
   apiUrl('/api/v1/workflows/{id}/thumbnail', { id });
 
@@ -613,6 +615,16 @@ export function createApiClient(
         },
         (response) => readAssistantJson(response),
       ),
+    renameAssistantConversation: (
+      id: string,
+      title: string,
+      options?: RequestOptions,
+    ) =>
+      json('patch', '/api/v1/assistant/conversations/{id}', {
+        ...options,
+        path: { id },
+        body: { title },
+      }),
     deleteAssistantConversation: (id: string, options?: RequestOptions) =>
       request(
         apiUrl('/api/v1/assistant/conversations/{id}', { id }),
