@@ -2,6 +2,9 @@
 
 Follow the shared guidance above and read [ADR 0001](docs/adr/0001-target-architecture.md)
 for the accepted target architecture.
+For the assistant, read [ADR 0002](docs/adr/0002-guided-assistant-pipeline.md):
+the guided pipeline (planned) in which the harness, not the LLM, makes the
+structural choices.
 
 The loopback server serves health, doctor, workflows, runs, batches (pinned runs
 over a seed list or value grid), outputs, uploads, settings, setup, the

@@ -46,6 +46,14 @@ ComfyUI image generation, assisted by local LLMs. Read
 - Keep generation choices explicit and inspectable. Never silently substitute a
   model, node, seed, image, prompt or setting; never represent a failed or
   unknown operation as a successful run.
+- [ADR 0002](docs/adr/0002-guided-assistant-pipeline.md) decides the guided
+  assistant pipeline for small local models (planned, not yet implemented:
+  #197–#200). The LLM only reads the user's message into a structured spec and
+  words the prompt; the harness chooses workflow, layout, checkpoint and seeds
+  deterministically, labels each choice with its source on the confirmation card
+  and opens it through the unchanged confirmation runtime. `assistant.mode =
+  advanced` keeps the free tool loop. GenAImage recommends models and never
+  downloads checkpoints.
 - LLM output is a proposal the user can edit and must explicitly confirm. The
   assistant never submits a run without that confirmation. A successful
   technical run is not creative approval.

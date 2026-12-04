@@ -1,7 +1,8 @@
 # Harness architecture
 
 [ADR 0001](adr/0001-target-architecture.md) records the accepted target
-direction. This document distinguishes that target from the implementation
+direction, and [ADR 0002](adr/0002-guided-assistant-pipeline.md) the guided
+assistant pipeline for small local models. This document distinguishes that target from the implementation
 available today; planned components and budgets are not yet guarantees.
 
 ## Responsibility boundary
@@ -425,6 +426,40 @@ remain available separately. The event and preview response carry the matching
 `preview_token`. Every built-in tool result is bounded to 32 KiB; oversized text
 and arrays are explicitly marked as truncated, while numbers and identifiers
 are never shortened and are instead omitted with a note when necessary.
+
+### Guided assistant pipeline (planned)
+
+[ADR 0002](adr/0002-guided-assistant-pipeline.md) decides how the chat reaches a
+confirmed batch with a small local model, and is **not yet implemented**
+([#197](https://github.com/eemaldi/genaimage/issues/197),
+[#198](https://github.com/eemaldi/genaimage/issues/198),
+[#199](https://github.com/eemaldi/genaimage/issues/199),
+[#200](https://github.com/eemaldi/genaimage/issues/200)). Today every message
+runs the open tool loop described above. The target:
+
+- The LLM does two narrow jobs: read the user's message into a structured
+  interpretation (spec elements, intent, kind, ratio, count, language), and word
+  the prompt and one reply for a non-English user. It has no tools in guided
+  mode. Everything structural is deterministic core code: the workflow from the
+  kind of request, the layout from the requested aspect ratio (nearest preset,
+  stated), the checkpoint from the installed list plus profiles (it asks when
+  more than one fits), the seeds, and the prompt rendered from the spec with a
+  coverage report.
+- Each harness choice is labelled with its source on the confirmation card. The
+  harness authors the tool calls (`create_character`,
+  `update_character_spec` and a harness-only `submit_guided_variations`) and
+  opens them through the existing confirmation runtime: a `preview_token`, the
+  confirmation ID as idempotency key and `outcome_unknown` are unchanged, and
+  there is no bypass.
+- A compact catalogue of installed workflows, layouts, checkpoints and the
+  character in focus is sent with each turn; the context-window guard still
+  applies to every request.
+- The setting `assistant.mode` (`guided` by default, or `advanced`) keeps the free
+  tool loop available. GenAImage recommends models and never downloads
+  checkpoints.
+- The server attaches a visible correction to an assistant message that claims a
+  submission no successful tool result backs, and the portal shows run cards
+  driven by tool results only.
 
 ### Confirmation tiers
 
@@ -1124,8 +1159,9 @@ behind. The
 `ConversationService::first_turn_request` with `context_window`, so it cannot
 disagree with the provider. The alternatives were left out for now: a smaller
 tool set per phase changes which tools the model can see mid-conversation, and
-compacting history would rewrite what the user said; both need explicit
-design and are not yet implemented.
+compacting history would rewrite what the user said; both were left out, and
+[ADR 0002](adr/0002-guided-assistant-pipeline.md) instead takes the structural
+choices away from the model in guided mode (not yet implemented).
 
 Core vision review sends the verified output bytes and recorded run parameters
 through the exact configured vision role model on each request. It never falls

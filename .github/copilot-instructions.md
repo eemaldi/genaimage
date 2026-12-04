@@ -3,6 +3,9 @@
 Read the repository-root [AGENTS.md](../AGENTS.md) and
 [ADR 0001](../docs/adr/0001-target-architecture.md) before making changes.
 They contain the shared project direction, guardrails and conventions.
+For the assistant, also read [ADR 0002](../docs/adr/0002-guided-assistant-pipeline.md)
+(the planned guided pipeline: the LLM reads and words, the harness chooses
+workflow, layout, checkpoint and seeds and labels each choice on the card).
 
 GenAImage is a thin, fast local harness with a shared Rust core and CLI. The
 loopback server currently serves health, doctor, workflows, runs, batches,
