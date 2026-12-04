@@ -478,10 +478,9 @@ kbd {
 
 .app-footer {
   padding: 1rem;
-  color: var(--muted);
-  font-size: 0.875rem;
 }
 
-.app-footer .build-info {
+.app-footer .build-info,
+.build-info {
   margin: 0;
 }

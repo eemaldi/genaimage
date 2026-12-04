@@ -19,7 +19,7 @@
     commit === 'unknown' ? commit : commit.slice(0, 7);
 </script>
 
-<p class="build-info">
+<p class="build-info text-small text-muted">
   {#if build}
     GenAImage {build.version} · commit
     <code title={build.commit}>{shortCommit(build.commit)}</code> · commit date {build.commit_date}
@@ -34,7 +34,7 @@
   >
 </p>
 {#if build?.commit === 'unknown'}
-  <p class="build-info">
+  <p class="build-info text-small text-muted">
     Built without a commit. Rebuild with scripts/compose-up.sh (see How to
     update).
   </p>
