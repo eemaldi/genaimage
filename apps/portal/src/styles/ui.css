@@ -243,12 +243,51 @@ h3 {
   text-decoration: underline;
   text-underline-offset: 0.25em;
 }
-.planned {
-  color: var(--muted);
-  border: 1px solid var(--border);
+.app-header nav .more,
+.app-header nav .more > div {
+  position: relative;
+}
+.app-header .more-toggle {
+  min-block-size: var(--tap-target);
+  padding: var(--space-2) var(--space-3);
+  color: var(--ink);
+  background: transparent;
+  border: 0;
   border-radius: var(--radius-control);
-  padding-inline: var(--space-2);
-  font-size: var(--text-small);
+  font: inherit;
+  cursor: pointer;
+}
+.app-header .more-toggle::after {
+  content: '▾';
+  margin-inline-start: var(--space-2);
+}
+.app-header .more-toggle[aria-expanded='true']::after {
+  content: '▴';
+}
+.app-header .more-toggle:hover,
+.app-header .more-toggle.active {
+  background: var(--subtle);
+}
+.app-header .more-toggle.active {
+  font-weight: var(--weight-strong);
+}
+.app-header nav .more ul {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  z-index: var(--layer-skip);
+  flex-direction: column;
+  flex-wrap: nowrap;
+  min-inline-size: 12rem;
+  margin: 0;
+  padding: var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-raised);
+}
+.ui-card + .ui-card {
+  margin-block-start: var(--stack-default);
 }
 #main-content {
   margin-block: var(--space-6);
@@ -279,6 +318,12 @@ h3 {
   }
   .app-header nav ul {
     flex-direction: column;
+  }
+  .app-header nav .more ul {
+    position: static;
+    box-shadow: none;
+    border: 0;
+    padding-block: 0;
   }
 }
 .ui-button,

@@ -310,7 +310,9 @@
 </script>
 
 <h1 tabindex="-1" bind:this={heading}>Gallery</h1>
-<p>Browse saved outputs and compare the settings recorded for each run.</p>
+<p class="page-intro">
+  Browse saved outputs and compare the settings recorded for each run.
+</p>
 
 {#key filters}
   {@const values = new URLSearchParams(filters)}

@@ -9,7 +9,7 @@ export const statuses = {
   created: { label: 'Created', icon: '○', tone: 'neutral' },
   submitting: { label: 'Submitting', icon: '↑', tone: 'info' },
   unknown_submission: {
-    label: 'Submission uncertain',
+    label: 'Needs checking',
     icon: '?',
     tone: 'warning',
   },

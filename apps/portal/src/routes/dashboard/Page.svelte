@@ -14,6 +14,7 @@
   import EmptyState from '../../lib/ui/EmptyState.svelte';
   import StatusBadge, { type Tone } from '../../lib/ui/StatusBadge.svelte';
   import { describeStatus } from '../jobs/run-model';
+  import { assessReadiness, type Checkpoints } from './readiness';
   import ProblemDetails from '../../lib/ui/ProblemDetails.svelte';
   import type { Problem } from '../../lib/ui/ProblemDetails.svelte';
   import type { RouteProps } from '../../router';
@@ -27,17 +28,17 @@
   const runLimit = 50;
   const healthEventInterval = 5_000;
   const announcementInterval = 400;
-  const statuses: { value: Status; label: string }[] = [
-    { value: 'created', label: 'Created' },
-    { value: 'submitting', label: 'Submitting' },
-    { value: 'unknown_submission', label: 'Needs reconciliation' },
-    { value: 'queued', label: 'Queued' },
-    { value: 'running', label: 'Running' },
-    { value: 'completed', label: 'Completed' },
-    { value: 'failed', label: 'Failed' },
-    { value: 'cancelling', label: 'Cancelling' },
-    { value: 'cancelled', label: 'Cancelled' },
-    { value: 'lost', label: 'Lost' },
+  const statuses: Status[] = [
+    'created',
+    'submitting',
+    'unknown_submission',
+    'queued',
+    'running',
+    'completed',
+    'failed',
+    'cancelling',
+    'cancelled',
+    'lost',
   ];
   const healthLabels: Record<Health['self'], string> = {
     ok: 'OK',
@@ -61,10 +62,16 @@
   let runsTruncated = $state(false);
   let brokenThumbnails = $state<string[]>([]);
   let announcement = $state('');
+  let checkpoints = $state<Checkpoints>({ state: 'loading' });
+  let attention = $state<{ count: number; more: boolean } | null>(null);
+  let readiness = $derived(
+    assessReadiness(health, Boolean(healthError && !health), checkpoints),
+  );
   let counts = $derived(
-    statuses.map((status) => ({
-      ...status,
-      count: runs?.filter((run) => run.status === status.value).length ?? 0,
+    statuses.map((value) => ({
+      value,
+      label: statusLabel(value),
+      count: runs?.filter((run) => run.status === value).length ?? 0,
     })),
   );
   let recent = $derived(
@@ -88,7 +95,7 @@
     };
   }
   function statusLabel(status: Status) {
-    return statuses.find((item) => item.value === status)?.label ?? status;
+    return describeStatus(status).label;
   }
   function compareInstant(a: string, b: string): number {
     const difference = Date.parse(a) - Date.parse(b);
@@ -139,7 +146,7 @@
       failed: 'failed',
       cancelled: 'cancelled',
       lost: lostAnnouncement(run),
-      unknown_submission: 'needs reconciliation. Go to Jobs',
+      unknown_submission: 'needs checking. Go to Jobs',
     };
     const label = labels[run.status];
     const key = `run:${run.id}`;
@@ -190,6 +197,8 @@
   let healthController: AbortController | undefined;
   let runController: AbortController | undefined;
   let outputController: AbortController | undefined;
+  let checkpointController: AbortController | undefined;
+  let attentionController: AbortController | undefined;
   let runBuffer: Map<string, Run> | null = null;
   let outputDirty = false;
   let bufferOverflow = false;
@@ -328,7 +337,40 @@
       }
     }
   }
+  async function loadCheckpoints() {
+    if (!active) return;
+    checkpointController?.abort();
+    const controller = new AbortController();
+    checkpointController = controller;
+    try {
+      const result = await api.checkpoints({ signal: controller.signal });
+      if (!active || controller.signal.aborted) return;
+      checkpoints = { state: 'loaded', count: result.checkpoints.length };
+    } catch {
+      if (!active || controller.signal.aborted) return;
+      checkpoints = { state: 'failed' };
+    }
+  }
+  async function loadAttention() {
+    if (!active) return;
+    attentionController?.abort();
+    const controller = new AbortController();
+    attentionController = controller;
+    try {
+      const page = await api.listRuns(
+        { status: 'unknown_submission', limit: runLimit },
+        { signal: controller.signal },
+      );
+      if (!active || controller.signal.aborted) return;
+      attention = { count: page.runs.length, more: Boolean(page.next_cursor) };
+    } catch {
+      if (!active || controller.signal.aborted) return;
+      attention = null;
+    }
+  }
   function refresh() {
+    void loadCheckpoints();
+    void loadAttention();
     void loadHealth(true);
     void loadRuns();
     void loadOutputs(true);
@@ -373,6 +415,7 @@
               announceRun(event.run, previous);
           }
         }
+        if (event.type !== 'run_progress') void loadAttention();
         if (event.type === 'run_completed') void loadOutputs();
       }),
     );
@@ -421,6 +464,8 @@
       healthController?.abort();
       runController?.abort();
       outputController?.abort();
+      checkpointController?.abort();
+      attentionController?.abort();
       window.clearInterval(timer);
       clearTimeout(healthTimer);
       clearTimeout(announcementTimer);
@@ -432,10 +477,57 @@
 </script>
 
 <h1>Dashboard</h1>
-<p class="page-intro">Service health and recent activity at a glance.</p>
+<p class="page-intro">
+  Check that GenAImage is ready to generate, and see what needs your attention.
+</p>
 <p class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
   {announcement}
 </p>
+<section
+  class="ui-card raised readiness"
+  data-tone={{
+    ready: 'success',
+    action: 'danger',
+    unknown: 'warning',
+    checking: 'info',
+  }[readiness.state]}
+  aria-labelledby="readiness-heading"
+>
+  <h2 id="readiness-heading">
+    {#if readiness.state === 'ready'}Ready to generate
+    {:else if readiness.state === 'action'}Action needed
+    {:else if readiness.state === 'unknown'}Status unknown
+    {:else}Checking…{/if}
+  </h2>
+  {#if readiness.state === 'ready'}
+    <p>
+      GenAImage, ComfyUI and the text model respond, and a checkpoint is
+      installed. <a href="#/">Start in Chat</a>.
+    </p>
+  {:else if readiness.state === 'checking'}
+    <p role="status">Checking services and installed models…</p>
+  {:else}
+    <ul>
+      {#each readiness.reasons as reason (reason.text)}
+        <li>{reason.text} <a href={reason.href}>{reason.fix}</a></li>
+      {/each}
+    </ul>
+  {/if}
+</section>
+{#if attention?.count}
+  <section class="ui-card" data-tone="warning" aria-labelledby="check-heading">
+    <h2 id="check-heading">
+      {attention.count}{attention.more ? '+' : ''}
+      {attention.count === 1 && !attention.more ? 'run needs' : 'runs need'} checking
+    </h2>
+    <p>
+      GenAImage could not confirm whether ComfyUI received these runs. Check
+      them before any retry. <a href="#/jobs?status=unknown_submission"
+        >Check these runs in Jobs</a
+      >
+    </p>
+  </section>
+{/if}
 <p class="connection" role="status">
   {#if connection === 'open'}Live updates connected
   {:else if connection === 'connecting'}Connecting to live updates…
@@ -522,13 +614,6 @@
           <dd>{item.count}{runsTruncated ? '+' : ''}</dd>
         </div>{/each}
     </dl>
-    {#if counts.find((item) => item.value === 'unknown_submission')?.count}<p
-        class="notice"
-      >
-        Unknown submissions need reconciliation before any retry. <a
-          href="#/jobs">Go to Jobs</a
-        >.
-      </p>{/if}
     <h3>Recent runs</h3>
     <ul class="run-list">
       {#each recent as run (run.id)}<li>
@@ -642,10 +727,11 @@
     font-weight: var(--weight-strong);
     font-variant-numeric: tabular-nums;
   }
-  .notice {
-    padding: var(--space-3);
-    background: var(--subtle);
-    margin-block: var(--space-3);
+  .readiness {
+    margin-block-end: var(--stack-default);
+  }
+  .readiness ul {
+    padding-inline-start: var(--space-4);
   }
   .run-list,
   .outputs {

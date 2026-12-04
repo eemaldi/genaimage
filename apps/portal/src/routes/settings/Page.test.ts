@@ -5,6 +5,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/svelte';
+import { openMore } from '../../test/nav';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ApiProblemError, type api } from '../../lib/api/client';
@@ -314,6 +315,7 @@ test('cancelling Back preserves jobs for the next Back traversal', async () => {
   render(App);
   await userEvent.click(screen.getByRole('link', { name: 'Jobs' }));
   await screen.findByRole('heading', { name: 'Jobs' });
+  await openMore();
   await userEvent.click(screen.getByRole('link', { name: 'Settings' }));
   await screen.findByLabelText('LLM URL');
   await fireEvent.input(screen.getByLabelText('LLM URL'), {
@@ -338,6 +340,7 @@ test('marked Back and Forward retain their direction when Back is cancelled', as
     .mockReturnValueOnce(true);
   history.replaceState(null, '', '#/jobs');
   render(App);
+  await openMore();
   await userEvent.click(screen.getByRole('link', { name: 'Settings' }));
   await screen.findByLabelText('LLM URL');
   history.back();
@@ -365,6 +368,7 @@ test('cancelling marked Back preserves forward history', async () => {
     .mockReturnValueOnce(true);
   history.replaceState(null, '', '#/jobs');
   render(App);
+  await openMore();
   await userEvent.click(screen.getByRole('link', { name: 'Settings' }));
   await screen.findByLabelText('LLM URL');
   await userEvent.click(screen.getByRole('link', { name: 'Gallery' }));
@@ -392,6 +396,7 @@ test('cancelling marked Forward restores settings without losing Back', async ()
     .mockReturnValueOnce(true);
   history.replaceState(null, '', '#/jobs');
   render(App);
+  await openMore();
   await userEvent.click(screen.getByRole('link', { name: 'Settings' }));
   await screen.findByLabelText('LLM URL');
   await userEvent.click(screen.getByRole('link', { name: 'Gallery' }));
@@ -418,6 +423,7 @@ test('cancelling a new link does not truncate forward history', async () => {
     .mockReturnValueOnce(true);
   history.replaceState(null, '', '#/jobs');
   render(App);
+  await openMore();
   await userEvent.click(screen.getByRole('link', { name: 'Settings' }));
   await screen.findByLabelText('LLM URL');
   await userEvent.click(screen.getByRole('link', { name: 'Gallery' }));

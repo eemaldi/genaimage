@@ -14,6 +14,10 @@
 </script>
 
 <h1>Chat</h1>
+<p class="page-intro">
+  Say what you want to make. The assistant proposes; nothing is generated until
+  you confirm.
+</p>
 {#if AssistantPanel}
   <AssistantPanel presentation="full" />
 {:else if failed}

@@ -12,7 +12,8 @@
   } from './navigation';
   import { api } from './lib/api/client';
   import { isDismissed } from './routes/setup/model';
-  import { createShortcutHandler, sections, shortcuts } from './shortcuts';
+  import MainNav from './MainNav.svelte';
+  import { createShortcutHandler, shortcuts } from './shortcuts';
   import './styles/tokens.css';
   import './styles/ui.css';
 
@@ -264,36 +265,14 @@
     class:expanded={navOpen}
     aria-label="Main navigation"
   >
-    <ul>
-      {#each sections as item (item.path)}
-        <li>
-          <a
-            href={`#${item.path}`}
-            aria-label={'planned' in item ? `${item.label} Planned` : undefined}
-            aria-current={section === item.path
-              ? route.path === item.path
-                ? 'page'
-                : 'location'
-              : undefined}
-            onclick={(event) => {
-              if (
-                !event.ctrlKey &&
-                !event.metaKey &&
-                !event.shiftKey &&
-                !event.altKey &&
-                route.path === item.path
-              ) {
-                navOpen = false;
-                focusMain();
-              }
-            }}
-          >
-            {item.label}{#if 'planned' in item}
-              <span class="planned">Planned</span>{/if}
-          </a>
-        </li>
-      {/each}
-    </ul>
+    <MainNav
+      {section}
+      path={route.path}
+      onsamepage={() => {
+        navOpen = false;
+        focusMain();
+      }}
+    />
   </nav>
 </header>
 <main id="main-content" tabindex="-1" bind:this={main}>

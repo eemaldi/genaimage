@@ -266,7 +266,9 @@
 </script>
 
 <h1 tabindex="-1" bind:this={heading}>Jobs</h1>
-<p>Monitor runs, request cancellation and check uncertain submissions.</p>
+<p class="page-intro">
+  Monitor runs, request cancellation and check uncertain submissions.
+</p>
 <nav class="views" aria-label="Jobs views">
   <a href="#/jobs" aria-current={batchesView ? undefined : 'page'}>Runs</a>
   <a href="#/jobs?view=batches" aria-current={batchesView ? 'page' : undefined}

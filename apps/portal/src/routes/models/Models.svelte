@@ -275,7 +275,7 @@
 </script>
 
 <h1>Models</h1>
-<p>
+<p class="page-intro">
   Nothing is downloaded unless you start a pull here. GenAImage never chooses or
   substitutes a model for you.
 </p>

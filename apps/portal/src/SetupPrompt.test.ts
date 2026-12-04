@@ -1,4 +1,5 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { openMore } from './test/nav';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mockNativeDialog } from './test/dialog';
@@ -61,6 +62,7 @@ it('does not reopen after dismissal but the Setup link reopens it', async () => 
   await screen.findByRole('heading', { name: 'Chat', level: 1 });
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(window.location.hash).toBe('#/');
+  await openMore(user);
   await user.click(screen.getByRole('link', { name: 'Setup' }));
   await waitFor(() => expect(window.location.hash).toBe('#/setup'));
 });

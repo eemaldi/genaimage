@@ -12,11 +12,19 @@ import { ApiProblemError } from '../../lib/api/client';
 import type { components } from '../../lib/api/schema';
 import Page from './Page.svelte';
 
-const fake = vi.hoisted(() => ({
-  health: vi.fn(),
-  listRuns: vi.fn(),
-  listOutputs: vi.fn(),
-}));
+const fake = vi.hoisted(() => {
+  const runs = vi.fn();
+  const attention = vi.fn();
+  return {
+    health: vi.fn(),
+    checkpoints: vi.fn(),
+    runs,
+    attention,
+    listRuns: (query: { status?: string }, options: unknown) =>
+      query.status ? attention(query, options) : runs(query, options),
+    listOutputs: vi.fn(),
+  };
+});
 vi.mock('../../lib/api/client', async (original) => ({
   ...(await original<typeof import('../../lib/api/client')>()),
   api: fake,
@@ -83,7 +91,11 @@ function mount() {
 
 beforeEach(() => {
   fake.health.mockReset().mockResolvedValue(healthy);
-  fake.listRuns.mockReset().mockResolvedValue({ runs: [], next_cursor: null });
+  fake.runs.mockReset().mockResolvedValue({ runs: [], next_cursor: null });
+  fake.attention.mockReset().mockResolvedValue({ runs: [], next_cursor: null });
+  fake.checkpoints
+    .mockReset()
+    .mockResolvedValue({ checkpoints: ['model.safetensors'] });
   fake.listOutputs
     .mockReset()
     .mockResolvedValue({ outputs: [], next_cursor: null });
@@ -149,7 +161,7 @@ describe('dashboard', () => {
 });
 
 it('merges live runs into the snapshot and links unknown submissions to reconciliation', async () => {
-  fake.listRuns.mockResolvedValue({
+  fake.runs.mockResolvedValue({
     runs: [makeRun('a', 'queued')],
     next_cursor: null,
   });
@@ -159,30 +171,39 @@ it('merges live runs into the snapshot and links unknown submissions to reconcil
       'href',
     ),
   ).toBe('#/runs/a');
+  fake.attention.mockResolvedValue({
+    runs: [makeRun('a', 'unknown_submission')],
+    next_cursor: null,
+  });
   emit('run_unknown_submission', {
     run: makeRun('a', 'unknown_submission', '2026-01-01T10:01:00Z'),
   });
-  await screen.findByText(/Unknown submissions need reconciliation/);
+  const callToAction = await screen.findByRole('link', {
+    name: 'Check these runs in Jobs',
+  });
+  expect(callToAction.getAttribute('href')).toBe(
+    '#/jobs?status=unknown_submission',
+  );
   expect(
-    (
-      await screen.findByText('Run a needs reconciliation. Go to Jobs.')
-    ).getAttribute('aria-live'),
+    (await screen.findByText('Run a needs checking. Go to Jobs.')).getAttribute(
+      'aria-live',
+    ),
   ).toBe('polite');
   expect(
-    screen.getByText('Needs reconciliation', { selector: '.ui-badge' }),
+    screen.getByText('Needs checking', { selector: '.ui-badge' }),
   ).toBeTruthy();
-  expect(
-    screen.getByRole('link', { name: 'Go to Jobs' }).getAttribute('href'),
-  ).toBe('#/jobs');
+  fake.attention.mockResolvedValue({ runs: [], next_cursor: null });
   emit('run_completed', {
     run: makeRun('a', 'completed', '2026-01-01T10:02:00Z'),
   });
   expect(
     await screen.findByText('Completed', { selector: '.ui-badge' }),
   ).toBeTruthy();
-  expect(
-    screen.queryByText(/Unknown submissions need reconciliation/),
-  ).toBeNull();
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('link', { name: 'Check these runs in Jobs' }),
+    ).toBeNull(),
+  );
 });
 
 it('shows empty states and problem details with the API recovery hint', async () => {
@@ -199,7 +220,7 @@ it('shows empty states and problem details with the API recovery hint', async ()
       recovery: 'Restart the local service.',
     }),
   );
-  fake.listRuns.mockRejectedValue(
+  fake.runs.mockRejectedValue(
     new ApiProblemError({
       type: 'about:blank',
       title: 'Runs failed',
@@ -218,7 +239,7 @@ it('shows empty states and problem details with the API recovery hint', async ()
 
 it('buffers live runs during snapshots and resynchronises all sections', async () => {
   let resolvePage!: (value: unknown) => void;
-  fake.listRuns
+  fake.runs
     .mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -240,10 +261,10 @@ it('buffers live runs during snapshots and resynchronises all sections', async (
     await screen.findByText('Running', { selector: '.ui-badge' }),
   ).toBeTruthy();
   expect(screen.getByText('Completed', { selector: '.ui-badge' })).toBeTruthy();
-  expect(fake.listRuns.mock.calls[0][0]).toEqual({ limit: 50 });
+  expect(fake.runs.mock.calls[0][0]).toEqual({ limit: 50 });
   const calls = [
     fake.health.mock.calls.length,
-    fake.listRuns.mock.calls.length,
+    fake.runs.mock.calls.length,
     fake.listOutputs.mock.calls.length,
   ];
   resync.set({ epoch: 1, reason: { reason: 'lagged', skipped: 1 } });
@@ -251,7 +272,7 @@ it('buffers live runs during snapshots and resynchronises all sections', async (
     expect(fake.health.mock.calls.length).toBeGreaterThan(calls[0]),
   );
   await waitFor(() =>
-    expect(fake.listRuns.mock.calls.length).toBeGreaterThan(calls[1]),
+    expect(fake.runs.mock.calls.length).toBeGreaterThan(calls[1]),
   );
   await waitFor(() =>
     expect(fake.listOutputs.mock.calls.length).toBeGreaterThan(calls[2]),
@@ -259,7 +280,7 @@ it('buffers live runs during snapshots and resynchronises all sections', async (
 });
 
 it('caps snapshots and live state and labels partial counts as lower bounds', async () => {
-  fake.listRuns.mockResolvedValue({
+  fake.runs.mockResolvedValue({
     runs: Array.from({ length: 50 }, (_, i) =>
       makeRun(String(i).padStart(2, '0'), 'queued'),
     ),
@@ -267,8 +288,8 @@ it('caps snapshots and live state and labels partial counts as lower bounds', as
   });
   mount();
   await screen.findByText('50+');
-  expect(fake.listRuns).toHaveBeenCalledTimes(1);
-  expect(fake.listRuns.mock.calls[0][0]).toEqual({ limit: 50 });
+  expect(fake.runs).toHaveBeenCalledTimes(1);
+  expect(fake.runs.mock.calls[0][0]).toEqual({ limit: 50 });
   for (let i = 0; i < 10; i++)
     emit('run_started', { run: makeRun(`z${i}`, 'running') });
   await waitFor(() => expect(screen.getByText('40+')).toBeTruthy());
@@ -421,7 +442,7 @@ it.each([
 ] as const)(
   'announces %s transitions but not initial state or progress',
   async (eventType, result) => {
-    fake.listRuns.mockResolvedValue({
+    fake.runs.mockResolvedValue({
       runs: [makeRun('a', 'queued'), makeRun('old', result)],
       next_cursor: null,
     });
@@ -445,7 +466,7 @@ it.each([
 );
 
 it('coalesces a burst of run transitions into one concise announcement', async () => {
-  fake.listRuns.mockResolvedValue({
+  fake.runs.mockResolvedValue({
     runs: ['a', 'b', 'c'].map((id) => makeRun(id, 'queued')),
     next_cursor: null,
   });
@@ -494,7 +515,7 @@ it('announces health transitions after initial load and coalesces service change
 });
 
 it('announces status changes discovered on resync without announcing initial snapshots', async () => {
-  fake.listRuns
+  fake.runs
     .mockResolvedValueOnce({
       runs: [makeRun('a', 'queued')],
       next_cursor: null,
@@ -512,7 +533,7 @@ it('announces status changes discovered on resync without announcing initial sna
 });
 
 it('cancels queued announcements when the dashboard unmounts', async () => {
-  fake.listRuns.mockResolvedValue({
+  fake.runs.mockResolvedValue({
     runs: [makeRun('a', 'queued')],
     next_cursor: null,
   });
@@ -525,7 +546,7 @@ it('cancels queued announcements when the dashboard unmounts', async () => {
 });
 
 it('drops an obsolete reconciliation announcement when the run starts in the same burst', async () => {
-  fake.listRuns.mockResolvedValue({
+  fake.runs.mockResolvedValue({
     runs: [makeRun('a', 'queued')],
     next_cursor: null,
   });
@@ -548,7 +569,7 @@ it.each([
 ] as const)(
   'announces terminal state in progress before %s without duplicate announcements',
   async (eventType, result) => {
-    fake.listRuns.mockResolvedValue({
+    fake.runs.mockResolvedValue({
       runs: [makeRun('a', 'running')],
       next_cursor: null,
     });
@@ -577,7 +598,7 @@ it.each([
 
 it('announces new terminal runs from a resync snapshot and buffered events once', async () => {
   let finish!: (value: unknown) => void;
-  fake.listRuns
+  fake.runs
     .mockResolvedValueOnce({ runs: [], next_cursor: null })
     .mockImplementationOnce(
       () =>
@@ -615,4 +636,95 @@ it('announces new terminal runs from a resync snapshot and buffered events once'
   await vi.advanceTimersByTimeAsync(1_000);
   expect(observe).not.toHaveBeenCalled();
   observer.disconnect();
+});
+
+describe('readiness banner', () => {
+  const allOk = { ...healthy, llm: 'ok' };
+
+  it('says Ready to generate only when every check is confirmed', async () => {
+    fake.health.mockResolvedValue(allOk);
+    mount();
+    expect(
+      screen.getByRole('heading', { name: 'Checking…', level: 2 }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole('heading', { name: 'Ready to generate' }),
+    ).toBeTruthy();
+    expect(screen.queryByText('Action needed')).toBeNull();
+  });
+
+  it('shows Action needed with the reason and a fix link', async () => {
+    fake.health.mockResolvedValue({ ...allOk, image_backend: 'unavailable' });
+    mount();
+    await screen.findByRole('heading', { name: 'Action needed' });
+    const reason = screen.getByText(/ComfyUI is not reachable/);
+    expect(
+      within(reason.closest('li')!)
+        .getByRole('link', { name: 'Run diagnostics' })
+        .getAttribute('href'),
+    ).toBe('#/diagnostics');
+  });
+
+  it('needs action when the text model is not configured', async () => {
+    mount();
+    await screen.findByRole('heading', { name: 'Action needed' });
+    expect(
+      screen.getByRole('link', { name: 'Open settings' }).getAttribute('href'),
+    ).toBe('#/settings');
+  });
+
+  it('needs action when no checkpoint is installed', async () => {
+    fake.health.mockResolvedValue(allOk);
+    fake.checkpoints.mockResolvedValue({ checkpoints: [] });
+    mount();
+    await screen.findByRole('heading', { name: 'Action needed' });
+    expect(
+      screen.getByRole('link', { name: 'Open models' }).getAttribute('href'),
+    ).toBe('#/models');
+  });
+
+  it('shows Status unknown, never Ready, when the checkpoints cannot be read', async () => {
+    fake.health.mockResolvedValue(allOk);
+    fake.checkpoints.mockRejectedValue(new Error('offline'));
+    mount();
+    await screen.findByRole('heading', { name: 'Status unknown' });
+    expect(screen.queryByText('Ready to generate')).toBeNull();
+  });
+
+  it('shows Status unknown when health cannot be read', async () => {
+    fake.health.mockRejectedValue(new Error('offline'));
+    mount();
+    await screen.findByRole('heading', { name: 'Status unknown' });
+    expect(screen.queryByText('Ready to generate')).toBeNull();
+  });
+
+  it('keeps showing Checking… until health answers', async () => {
+    fake.health.mockReturnValue(new Promise(() => undefined));
+    mount();
+    expect(
+      screen.getByRole('heading', { name: 'Checking…', level: 2 }),
+    ).toBeTruthy();
+    expect(screen.queryByText('Ready to generate')).toBeNull();
+  });
+
+  it('calls out runs that need checking and links to the filtered Jobs list', async () => {
+    fake.attention.mockResolvedValue({
+      runs: [
+        makeRun('a', 'unknown_submission'),
+        makeRun('b', 'unknown_submission'),
+      ],
+      next_cursor: null,
+    });
+    mount();
+    await screen.findByRole('heading', { name: '2 runs need checking' });
+    expect(
+      screen
+        .getByRole('link', { name: 'Check these runs in Jobs' })
+        .getAttribute('href'),
+    ).toBe('#/jobs?status=unknown_submission');
+    expect(fake.attention.mock.calls[0][0]).toEqual({
+      status: 'unknown_submission',
+      limit: 50,
+    });
+  });
 });

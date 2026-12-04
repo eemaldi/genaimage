@@ -1,20 +1,22 @@
 export const sections = [
-  { path: '/', label: 'Chat', key: 'h' },
-  { path: '/dashboard', label: 'Dashboard', key: 'd' },
-  { path: '/generate', label: 'Generate', key: 'g' },
-  { path: '/jobs', label: 'Jobs', key: 'j' },
-  { path: '/gallery', label: 'Gallery', key: 'a' },
-  { path: '/characters', label: 'Characters', key: 'c' },
-  { path: '/workflows', label: 'Workflows', key: 'w' },
-  { path: '/models', label: 'Models' },
-  { path: '/diagnostics', label: 'Diagnostics' },
-  { path: '/settings', label: 'Settings', key: 's' },
-  { path: '/setup', label: 'Setup' },
+  { path: '/', label: 'Chat', key: 'h', group: 'primary' },
+  { path: '/characters', label: 'Characters', key: 'c', group: 'primary' },
+  { path: '/gallery', label: 'Gallery', key: 'a', group: 'primary' },
+  { path: '/jobs', label: 'Jobs', key: 'j', group: 'primary' },
+  { path: '/workflows', label: 'Workflows', key: 'w', group: 'more' },
+  { path: '/generate', label: 'Generate', key: 'g', group: 'more' },
+  { path: '/models', label: 'Models', group: 'more' },
+  { path: '/diagnostics', label: 'Diagnostics', group: 'more' },
+  { path: '/settings', label: 'Settings', key: 's', group: 'more' },
+  { path: '/setup', label: 'Setup', group: 'more' },
+  { path: '/dashboard', label: 'Dashboard', key: 'd', group: 'more' },
 ] as const;
 
 export const shortcuts = [
-  ...sections.flatMap(({ path, label, ...section }) =>
-    'key' in section ? [{ keys: ['g', section.key], label, path }] : [],
+  ...sections.flatMap((section) =>
+    'key' in section
+      ? [{ keys: ['g', section.key], label: section.label, path: section.path }]
+      : [],
   ),
   { keys: ['?'], label: 'Show keyboard shortcuts', path: null },
 ];

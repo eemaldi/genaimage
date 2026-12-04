@@ -20,6 +20,7 @@
   import ToolResultCard from './ToolResultCard.svelte';
   import { explainError } from './errors';
   import { showAdvanced } from '../ui/advanced';
+  import { starters, withStarter } from './starters';
   import { messageItems, type Conversation, type MessageItem } from './model';
 
   let {
@@ -94,6 +95,9 @@
         item.kind === 'tool_call' ? [[item.toolCall.id, item.toolCall]] : [],
       ),
     ),
+  );
+  const emptyConversation = $derived(
+    !shownItems.some((item) => item.conversationId === selectedId),
   );
   const selected = $derived(conversations.find(({ id }) => id === selectedId));
   const busy = $derived(streamPending || createPending || detailLoading);
@@ -508,6 +512,15 @@
     return text.includes('confirmation')
       ? 'A confirmation is pending before another reply can be sent.'
       : 'A reply is already in progress for this conversation.';
+  }
+
+  async function useStarter(text: string) {
+    draft = withStarter(draft, text);
+    await tick();
+    const composer =
+      root.querySelector<HTMLTextAreaElement>('#assistant-message');
+    composer?.focus();
+    composer?.setSelectionRange(draft.length, draft.length);
   }
 
   async function send(event: SubmitEvent) {
@@ -994,6 +1007,16 @@
         {#if !selectedId && !listLoading}
           <p>Type a message below to start a conversation.</p>
         {/if}
+        {#if presentation === 'full' && emptyConversation && !detailLoading && !listLoading}
+          <div class="starters" role="group" aria-label="Conversation starters">
+            {#each starters as starter (starter.id)}
+              <Button
+                disabled={availability !== 'available' || streamPending}
+                onclick={() => useStarter(starter.text)}>{starter.label}</Button
+              >
+            {/each}
+          </div>
+        {/if}
         {#each shownItems as item (item.id)}
           {#if item.conversationId === selectedId}
             {#if item.kind === 'message'}
@@ -1280,6 +1303,11 @@
   :global(.confirmation-placeholder) {
     border: 1px dashed var(--border);
     color: var(--muted);
+  }
+  .starters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
   }
   .composer {
     display: grid;

@@ -88,7 +88,7 @@
 
 <div class="characters">
   <h1>Characters</h1>
-  <p>
+  <p class="page-intro">
     A character keeps its spec versions, reference images and approvals. Choose
     one to see the whole pipeline, or ask the assistant to work with it for you.
   </p>

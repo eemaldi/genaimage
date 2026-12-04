@@ -95,7 +95,7 @@
 </script>
 
 <h1>Diagnostics</h1>
-<p>
+<p class="page-intro">
   Checks the server, configuration, ComfyUI, the local LLM and the host. A run
   can take several seconds.
 </p>
