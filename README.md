@@ -60,6 +60,42 @@ Open [http://localhost:8188](http://localhost:8188). The published port binds
 to `127.0.0.1` only. Compose passes `/dev/kfd` and `/dev/dri` to the container
 and adds only the video/render groups; it does not use `--privileged`.
 
+## Useful commands
+
+```sh
+docker compose ps
+docker compose logs --tail=100 -f comfyui
+docker compose restart comfyui
+docker compose up -d --force-recreate comfyui
+docker compose up -d --build --force-recreate comfyui
+curl --fail http://127.0.0.1:8188/system_stats
+```
+
+`restart` restarts the running service without rebuilding it. Use
+`--force-recreate` to replace its container, and add `--build` when the image
+needs rebuilding.
+
+To remove and start the container again:
+
+```sh
+docker compose down
+docker compose up -d
+```
+
+This removes the container and Compose network but keeps host data in `data/`.
+Do not add `--volumes` or delete `data/` unless you intend to remove persistent
+models, workflows, settings, inputs and outputs. A workflow restored by the
+browser is separate from the container; restarting Compose will not clear it.
+Close or discard that workflow in ComfyUI, or clear the browser's site data for
+`http://127.0.0.1:8188`.
+
+If ComfyUI reports permission errors writing input, output, settings or
+workflows, and `.env` uses your current host IDs, restore ownership with:
+
+```sh
+sudo chown -R "$(id -u):$(id -g)" data/input data/output data/user data/workflows
+```
+
 The bind mounts use the private SELinux `:Z` label. If SELinux is enforcing,
 Docker labels the project data for this container; do not share these private
 directories with other containers without changing to an appropriate shared
