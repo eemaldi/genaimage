@@ -133,6 +133,13 @@ to reviewed arguments; invalid calls are not executed; decisions are single-use;
 cancellation and loop exhaustion persist terminal state; audit and message
 history remain inspectable; and ComfyUI submission counts stay exact.
 
+## New-user trials
+
+Usability trials with a new user, on a fresh Compose stack, are run from the
+[trial protocol](trials/protocol.md). Their results, one row per trial, are
+kept in [trial results](trials/results.md). Trials are manual and use no
+telemetry.
+
 ## Opt-in Ollama tests
 
 The live tests are `#[ignore]`d and excluded from normal CI. Ollama must expose
