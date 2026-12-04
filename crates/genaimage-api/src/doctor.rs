@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 /// Every check id, in report order.
-pub const DOCTOR_CHECK_IDS: [&str; 16] = [
+pub const DOCTOR_CHECK_IDS: [&str; 17] = [
     "server",
     "config",
     "comfyui.reachable",
@@ -19,6 +19,7 @@ pub const DOCTOR_CHECK_IDS: [&str; 16] = [
     "ports",
     "event_sinks",
     "assistant_prompts",
+    "build",
 ];
 
 /// Outcome of one diagnostic check.
@@ -39,7 +40,7 @@ pub struct DoctorCheck {
     /// Stable identifier, one of `server`, `config`, `comfyui.reachable`,
     /// `comfyui.version`, `comfyui.object_info`, `workflows.nodes`,
     /// `packs.requirements`, `llm.reachable`, `llm.text`, `llm.vision`, `llm.context`, `gpu`,
-    /// `disk`, `ports`, `event_sinks` and `assistant_prompts`.
+    /// `disk`, `ports`, `event_sinks`, `assistant_prompts` and `build`.
     pub id: String,
     pub status: DoctorStatus,
     pub summary: String,

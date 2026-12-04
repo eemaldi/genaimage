@@ -1628,3 +1628,13 @@ async fn packs_validate_exits_six_for_every_status_except_ok() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(run("gone").await, (Some(6), "unavailable".to_owned()));
 }
+
+#[test]
+fn version_prints_the_embedded_commit_and_build_date() {
+    let output = cli().arg("--version").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        format!("genaimage {}", genaimage_api::build_info::LONG_VERSION)
+    );
+}

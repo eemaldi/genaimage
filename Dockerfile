@@ -11,6 +11,10 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY genaimage.example.toml ./
 COPY --from=portal /src/apps/portal/dist apps/portal/dist
+ARG GENAIMAGE_BUILD_COMMIT=
+ARG SOURCE_DATE_EPOCH=
+ENV GENAIMAGE_BUILD_COMMIT=${GENAIMAGE_BUILD_COMMIT} \
+    SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
 RUN cargo build --release --locked -p genaimage \
     && mkdir -p /rootfs/data/config /rootfs/data/runs /rootfs/data/uploads
 

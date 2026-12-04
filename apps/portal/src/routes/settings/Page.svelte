@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api, ApiProblemError } from '../../lib/api/client';
   import type { components } from '../../lib/api/schema';
+  import BuildInfo from '../../lib/BuildInfo.svelte';
   import Button from '../../lib/ui/Button.svelte';
   import Input from '../../lib/ui/Input.svelte';
   import ProblemDetails, {
@@ -280,6 +281,7 @@
 </script>
 
 <h1>Settings</h1>
+<BuildInfo />
 {#if loading}<p>Loading settings…</p>{/if}
 {#if problem}<ProblemDetails {problem} />{/if}
 {#if problem && !settings && !loading}<Button onclick={retryLoad}

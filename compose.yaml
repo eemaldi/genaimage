@@ -3,7 +3,11 @@ name: genaimage
 services:
   genaimage:
     image: ${GENAIMAGE_IMAGE:-genaimage:local}
-    build: .
+    build:
+      context: .
+      args:
+        GENAIMAGE_BUILD_COMMIT: ${GENAIMAGE_BUILD_COMMIT:-}
+        SOURCE_DATE_EPOCH: ${SOURCE_DATE_EPOCH:-}
     restart: unless-stopped
     depends_on:
       comfyui:

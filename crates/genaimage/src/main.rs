@@ -21,7 +21,7 @@ use serde_json::Value;
 #[derive(Parser)]
 #[command(
     name = "genaimage",
-    version,
+    version = genaimage_api::build_info::LONG_VERSION,
     about = "A controllable ComfyUI workflow harness"
 )]
 struct Cli {

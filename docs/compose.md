@@ -166,8 +166,26 @@ docker compose logs -f comfyui
 docker compose stop                # stop, keep data
 docker compose down                # remove containers, keep volumes
 docker compose down --volumes      # also delete models, outputs and run data
-git pull && docker compose up -d --build   # update
 ```
+
+## Updating
+
+```sh
+git pull
+GENAIMAGE_BUILD_COMMIT=$(git rev-parse HEAD) docker compose up -d --build
+```
+
+The image is built from your checkout, so it only changes when you pull and
+rebuild. `.git` is not part of the build context, so the commit reaches the
+image through the `GENAIMAGE_BUILD_COMMIT` build argument. Without it the build
+reports the commit as `unknown`; it is never guessed. Optionally set
+`SOURCE_DATE_EPOCH` too; the build date otherwise comes from the commit time,
+or is `unknown` when there is no git metadata.
+
+The running version, commit and build date appear in the portal footer and
+Settings, in `GET /api/v1/health` (`build`), in the `build` doctor check and in
+`genaimage --version`. Compare the commit with `git rev-parse HEAD` to see
+whether the container is current. Volumes survive an update.
 
 Volumes persist across `down` and updates. `down --volumes` deletes everything,
 including downloaded models and run records.

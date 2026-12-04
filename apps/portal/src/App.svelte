@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, type Component } from 'svelte';
   import Button from './lib/ui/Button.svelte';
+  import BuildInfo from './lib/BuildInfo.svelte';
   import Dialog from './lib/ui/Dialog.svelte';
   import ToastRegion from './lib/ui/ToastRegion.svelte';
   import { matchHash } from './router';
@@ -300,6 +301,7 @@
     <route.component params={route.params} query={route.query} />
   </div>
 </main>
+<footer class="app-footer"><BuildInfo /></footer>
 {#if assistantOpen && !chatRoute}
   <div id="assistant-panel">
     {#if AssistantPanel}
