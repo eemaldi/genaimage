@@ -23,7 +23,8 @@ an e-mail address in `results.md`.
 
 Run these commands from the root of a checkout of the build under test. The
 setup follows [Docker Compose](../compose.md). Each step is needed, so do not
-skip one.
+skip one. The order matters: `.env` must be ready before the stack starts, and
+the checkpoint and model are added once the containers exist.
 
 1. Record the build commit and the time:
 
@@ -32,46 +33,53 @@ skip one.
    date --iso-8601=seconds
    ```
 
-2. Create `.env` if it does not exist, then set the accelerator. For an AMD
-   GPU, set `COMPOSE_FILE=compose.yaml:compose.rocm.yaml`, `VIDEO_GID` and
-   `RENDER_GID` (see [AMD ROCm](../compose.md#amd-rocm-rdna4)). For an NVIDIA
-   GPU, use `compose.nvidia.yaml`. For the CPU, leave `COMPOSE_FILE` unset.
+2. Prepare `.env` before the stack starts. Set the accelerator: for an AMD GPU,
+   `COMPOSE_FILE=compose.yaml:compose.rocm.yaml`, with `VIDEO_GID` and
+   `RENDER_GID` (see [AMD ROCm](../compose.md#amd-rocm-rdna4)); for an NVIDIA
+   GPU, `compose.nvidia.yaml`; for the CPU, leave `COMPOSE_FILE` unset. Set the
+   text model, and set the vision model only if the trial uses one. Never leave
+   a model setting empty.
 
    ```sh
    cp -n .env.example .env
    ```
 
-3. Wipe all state, including models, outputs and run records. This removes
-   everything from earlier trials, so the trial starts from nothing:
+   In `.env`, set `GENAIMAGE_LLM_TEXT_MODEL=qwen3:8b`.
+
+3. Wipe all state, including models, outputs and run records, so the trial
+   starts from nothing. This also removes any containers:
 
    ```sh
    docker compose down --volumes
    ```
 
-4. Add the checkpoint. Download `sd_xl_base_1.0.safetensors` from
-   `stabilityai/stable-diffusion-xl-base-1.0` on Hugging Face. Check it against
-   the SHA-256 that Hugging Face shows for that file, then copy it in:
-
-   ```sh
-   sha256sum sd_xl_base_1.0.safetensors
-   docker compose cp sd_xl_base_1.0.safetensors comfyui:/opt/comfyui/models/checkpoints/
-   ```
-
-5. Pull the text model and set it. Leave the vision model unset unless the
-   trial uses one, and record that choice. Do not leave a setting empty.
-
-   ```sh
-   docker compose exec ollama ollama pull qwen3:8b
-   ```
-
-   In `.env`, set `GENAIMAGE_LLM_TEXT_MODEL=qwen3:8b`. Set
-   `GENAIMAGE_LLM_VISION_MODEL` only if a vision model is used.
-
-6. Start the stack and wait until it is healthy:
+4. Start the stack and wait until it is healthy:
 
    ```sh
    docker compose up -d --build --wait
    docker compose ps
+   ```
+
+5. Add the checkpoint. Download `sd_xl_base_1.0.safetensors` from
+   `stabilityai/stable-diffusion-xl-base-1.0` on Hugging Face. Check it against
+   the SHA-256 that Hugging Face shows for that file, then copy it in and confirm
+   that ComfyUI lists it:
+
+   ```sh
+   sha256sum sd_xl_base_1.0.safetensors
+   docker compose cp sd_xl_base_1.0.safetensors comfyui:/opt/comfyui/models/checkpoints/
+   curl -s http://127.0.0.1:8188/object_info/CheckpointLoaderSimple
+   ```
+
+   The last command must list `sd_xl_base_1.0.safetensors`. If it does not, stop
+   and record the failure.
+
+6. Pull the text model through the GenAImage CLI, as [Docker Compose](../compose.md#adding-models)
+   describes, then restart GenAImage so it reads `.env`:
+
+   ```sh
+   docker compose exec genaimage genaimage models pull qwen3:8b
+   docker compose up -d --wait genaimage
    ```
 
 7. Check the build and the stack before the participant starts:
@@ -153,7 +161,7 @@ Please do what you think is best." Record the question.
   `http://127.0.0.1:8190`, and the facilitator starts a timer.
 - **Stop:** the moment the participant says an image is recognisable under the
   rubric below. Write the elapsed time to the second, such as `07:42`.
-- **Time limit:** the trial ends 30 minutes after the start, even when no
+- **Time limit (proposed; confirm with the product owner):** the trial ends 30 minutes after the start, even when no
   recognisable image has been found. The exit gate uses the 10-minute limit.
   Record a time of `not recognisable in 30 min` when the limit ends the trial.
 
