@@ -1721,6 +1721,7 @@ fn run_preview(arguments: &Value) -> Value {
         "parameters": arguments["parameters"],
         "effective_values": effective_values,
         "inherited_inputs": [],
+        "model_check": {"status": "not_applicable", "reason": null, "files": []},
         "issues": []
     })
 }

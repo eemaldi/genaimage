@@ -101,8 +101,9 @@ pub type ChatStream = Pin<Box<dyn Stream<Item = Result<ChatDelta>> + Send>>;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LlmModel {
     pub id: String,
-    pub supports_tools: bool,
-    pub supports_vision: bool,
+    /// `None` when no server, listing or override reports it: unknown, never assumed.
+    pub supports_tools: Option<bool>,
+    pub supports_vision: Option<bool>,
 }
 
 /// What a server affirmatively reports about a model; `None` means no evidence.

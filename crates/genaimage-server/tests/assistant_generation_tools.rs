@@ -2562,3 +2562,204 @@ async fn a_rerun_carries_required_values_that_have_no_workflow_default() {
     assert_eq!(value(&preview, "checkpoint")["value"], json!(CHECKPOINT));
     assert_eq!(value(&preview, "cfg")["value"], json!(3.5));
 }
+
+async fn chat_error(
+    llm: &FakeLlmServer,
+    client: &Client,
+    tool: &str,
+    arguments: Value,
+) -> (String, Vec<Value>) {
+    let conversation = create_conversation(client).await;
+    llm.set_scripts([
+        tool_script("call", tool, arguments),
+        text_script("I will correct that"),
+    ]);
+    let mut stream = client
+        .send_assistant_message(&conversation, &message("go ahead"))
+        .await
+        .unwrap();
+    let (ok, result) = finish(&mut stream).await;
+    assert!(!ok, "{tool} should be refused: {result}");
+    let requests = llm.recorded_requests();
+    let last = requests.last().unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    (result["error"].as_str().unwrap().to_owned(), last)
+}
+
+fn model_saw(messages: &[Value], text: &str) -> bool {
+    messages.iter().any(|message| {
+        message["role"] == "tool"
+            && message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains(text))
+    })
+}
+
+#[tokio::test]
+async fn an_unknown_workflow_is_not_found_with_the_installed_ids_never_workflow_changed() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let mut run = run_arguments(&api);
+    run["workflow_id"] = json!("painterly-concept-art");
+    let mut variations = variation_arguments(&api, json!({"count": 2}));
+    variations["workflow_id"] = json!("painterly-concept-art");
+    for (tool, arguments) in [
+        ("propose_run", run.clone()),
+        ("submit_run", run),
+        ("submit_variations", variations),
+        (
+            "inspect_workflow",
+            json!({"workflow_id": "painterly-concept-art"}),
+        ),
+    ] {
+        let (error, seen) = chat_error(&llm, &client, tool, arguments).await;
+        assert!(
+            error.contains("'painterly-concept-art' was not found")
+                && error.contains("Installed workflow IDs: gen-flow"),
+            "{tool}: {error}"
+        );
+        assert!(!error.contains("changed"), "{tool}: {error}");
+        assert!(
+            model_saw(&seen, "Installed workflow IDs: gen-flow"),
+            "{tool}"
+        );
+    }
+    nothing_was_submitted(&api);
+}
+
+#[tokio::test]
+async fn a_known_workflow_with_another_revision_is_still_workflow_changed() {
+    let (api, llm) = start().await;
+    let mut run = run_arguments(&api);
+    run["workflow_revision"] = json!("sha256:not-the-reviewed-one");
+    let (error, _) = chat_error(&llm, &client(&api), "propose_run", run).await;
+    assert_eq!(error, "The workflow changed since you reviewed it.");
+}
+
+#[tokio::test]
+async fn a_checkpoint_missing_from_comfyui_is_refused_with_the_installed_choices() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let missing = json!("vae-faster_2.ckpt");
+    let mut run = run_arguments(&api);
+    run["parameters"]["checkpoint"] = missing.clone();
+    run.as_object_mut().unwrap().remove("checkpoint_profile");
+    run.as_object_mut()
+        .unwrap()
+        .remove("checkpoint_profile_revision");
+    let mut variations = variation_arguments(&api, json!({"count": 2}));
+    variations["parameters"]["checkpoint"] = missing.clone();
+    variations
+        .as_object_mut()
+        .unwrap()
+        .remove("checkpoint_profile");
+    variations
+        .as_object_mut()
+        .unwrap()
+        .remove("checkpoint_profile_revision");
+    let mut plain = run_arguments(&api);
+    plain["parameters"]["checkpoint"] = json!(CHECKPOINT);
+    plain.as_object_mut().unwrap().remove("checkpoint_profile");
+    plain
+        .as_object_mut()
+        .unwrap()
+        .remove("checkpoint_profile_revision");
+    let source = invoke(&api, "submit_run", &plain, Some("source"))
+        .await
+        .unwrap();
+    let source = api
+        .core
+        .get_run(source["run_id"].as_str().unwrap())
+        .unwrap();
+    let rerun = rerun_changes(&source, json!({"checkpoint": missing}));
+    let submitted_before = api.fake.prompt_calls.load(Ordering::SeqCst);
+    for (tool, arguments) in [
+        ("propose_run", run.clone()),
+        ("submit_run", run),
+        ("submit_variations", variations),
+        ("rerun_with_changes", rerun),
+    ] {
+        let (error, seen) = chat_error(&llm, &client, tool, arguments).await;
+        assert!(
+            error.contains(
+                "parameters.checkpoint: 'vae-faster_2.ckpt' is not an installed ckpt_name file"
+            ) && error.contains("Installed choices: b.safetensors."),
+            "{tool}: {error}"
+        );
+        assert!(
+            model_saw(&seen, "Installed choices: b.safetensors."),
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        api.fake.prompt_calls.load(Ordering::SeqCst),
+        submitted_before
+    );
+}
+
+#[tokio::test]
+async fn an_installed_checkpoint_is_verified_and_shown_in_the_proposal() {
+    let (api, _llm) = start().await;
+    let proposed = invoke(&api, "propose_run", &run_arguments(&api), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        proposed["model_check"],
+        json!({
+            "status": "verified",
+            "reason": null,
+            "files": [{"parameter": "checkpoint", "value": CHECKPOINT}]
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_comfyui_is_shown_as_not_performed_and_never_as_verified() {
+    let (api, _llm) = start().await;
+    api.fake
+        .object_info_unavailable
+        .store(true, Ordering::SeqCst);
+    let proposed = invoke(&api, "propose_run", &run_arguments(&api), None)
+        .await
+        .unwrap();
+    let check = &proposed["model_check"];
+    assert_eq!(check["status"], "not_performed", "{check}");
+    assert!(check["reason"]
+        .as_str()
+        .is_some_and(|reason| !reason.is_empty()));
+    let error = invoke(
+        &api,
+        "submit_run",
+        &run_arguments(&api),
+        Some("confirmation"),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("ComfyUI"), "{error}");
+    nothing_was_submitted(&api);
+}
+
+#[tokio::test]
+async fn submission_refuses_a_checkpoint_that_vanished_after_review_and_writes_nothing() {
+    let (api, _llm) = start().await;
+    let mut request = plain_request(&api);
+    request
+        .parameters
+        .insert("checkpoint".into(), json!("vanished.safetensors"));
+    let error = api
+        .core
+        .submit_keyed("key".into(), request)
+        .await
+        .err()
+        .expect("a missing checkpoint is refused")
+        .to_string();
+    assert!(
+        error.contains("'vanished.safetensors' is not an installed ckpt_name file")
+            && error.contains("Installed choices: b.safetensors."),
+        "{error}"
+    );
+    nothing_was_submitted(&api);
+}

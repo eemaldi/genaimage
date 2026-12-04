@@ -250,6 +250,7 @@ test('shows probed model capability metadata', async () => {
     llm_models: [
       { id: 'tools-and-vision', supports_tools: true, supports_vision: true },
       { id: 'text-only', supports_tools: true, supports_vision: false },
+      { id: 'unreported', supports_tools: null, supports_vision: null },
     ],
   });
   await fireEvent.input(screen.getByLabelText('LLM URL'), {
@@ -264,6 +265,9 @@ test('shows probed model capability metadata', async () => {
   ).toMatch(/tools:\s+supported;\s+vision:\s+supported/);
   expect(screen.getByText(/text-only/).closest('li')!.textContent).toMatch(
     /tools:\s+supported;\s+vision:\s+not supported/,
+  );
+  expect(screen.getByText(/unreported/).closest('li')!.textContent).toMatch(
+    /tools:\s+unknown;\s+vision:\s+unknown/,
   );
 });
 

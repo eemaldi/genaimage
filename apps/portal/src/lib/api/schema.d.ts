@@ -1901,8 +1901,9 @@ export interface components {
         LlmFlavour: "ollama" | "openai";
         LlmModel: {
             id: string;
-            supports_tools: boolean;
-            supports_vision: boolean;
+            /** @description `null` when nothing reports it: unknown, never assumed. */
+            supports_tools?: boolean | null;
+            supports_vision?: boolean | null;
         };
         /** @enum {string} */
         LlmModelRole: "text" | "vision";

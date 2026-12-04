@@ -61,9 +61,11 @@ fn source_workflow(harness: &Harness, recorded: &RecordedRun) -> Result<LoadedWo
     harness
         .load_api_workflow(&run.workflow_id, Some(&recorded.workflow_revision))
         .map_err(|error| match error {
-            HarnessError::WorkflowChanged => HarnessError::SourceWorkflowChanged {
-                run_id: run.id.clone(),
-            },
+            HarnessError::WorkflowChanged | HarnessError::WorkflowNotFound { .. } => {
+                HarnessError::SourceWorkflowChanged {
+                    run_id: run.id.clone(),
+                }
+            }
             other => other,
         })?
         .ok_or_else(|| HarnessError::SourceWorkflowChanged {
@@ -325,7 +327,7 @@ impl AssistantTool for RerunWithChangesTool {
     }
 
     fn description(&self) -> &str {
-        "Run an earlier run again with some parameter values changed, after the user confirms it (for example \"make it darker\": change the prompt). Give the source run_id and changes {parameter: new value}, only the parameters that change. The new run keeps everything else exactly as the source recorded it: the same workflow revision, preset, checkpoint profile and revision, values and image inputs, and the character link unless you pass a different character {id, spec_version}. It is refused, and nothing is written, if the workflow or the checkpoint profile changed since the source run: then propose a fresh run with propose_run and submit_run instead. The card shows the parameter diff against the source and every effective value with its source. The confirmation ID is the idempotency key. The new run records the source as derived_from; it is not an identical re-run. A result without a run_id is a failure; a result with in_progress true is not yet confirmed as queued, so check run_status. Never choose image inputs: an image in changes must be one the user attached; the source's own image inputs are carried unchanged."
+        "Run an earlier run again with some parameter values changed, after the user confirms it (for example \"make it darker\": change the prompt). Give the source run_id and changes {parameter: new value}, only the parameters that change. The new run keeps everything else exactly as the source recorded it: the same workflow revision, preset, checkpoint profile and revision, values and image inputs, and the character link unless you pass a different character {id, spec_version}. It is refused, and nothing is written, if the workflow or the checkpoint profile changed since the source run: then propose a fresh run with propose_run and submit_run instead. The card shows the parameter diff against the source and every effective value with its source. The confirmation ID is the idempotency key. The new run records the source as derived_from; it is not an identical re-run. A result without a run_id is a failure; a result with in_progress true is not yet confirmed as queued, so check run_status. Never choose image inputs: an image in changes must be one the user attached; the source's own image inputs are carried unchanged. An unknown workflow_id is refused with the installed workflow IDs (\"workflow changed\" means a known workflow has a new revision). A checkpoint or other model file ComfyUI does not list is refused with the installed choices. The result's model_check is verified, not_applicable or not_performed; not_performed means ComfyUI could not be asked, so the files are unchecked, never passed."
     }
 
     fn json_schema(&self) -> Value {

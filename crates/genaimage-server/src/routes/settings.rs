@@ -231,10 +231,10 @@ async fn probe_llm(
                         id: model.id,
                         supports_tools: override_capabilities
                             .and_then(|value| value.tools)
-                            .unwrap_or(model.supports_tools),
+                            .or(model.supports_tools),
                         supports_vision: override_capabilities
                             .and_then(|value| value.vision)
-                            .unwrap_or(model.supports_vision),
+                            .or(model.supports_vision),
                     }
                 })
                 .collect();

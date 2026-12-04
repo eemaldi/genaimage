@@ -1120,8 +1120,8 @@ async fn settings_probe_returns_model_capabilities() {
     assert_eq!(result.llm, HealthStatus::Ok);
     assert_eq!(result.llm_models.len(), 1);
     assert_eq!(result.llm_models[0].id, "assistant");
-    assert!(!result.llm_models[0].supports_tools);
-    assert!(result.llm_models[0].supports_vision);
+    assert_eq!(result.llm_models[0].supports_tools, Some(false));
+    assert_eq!(result.llm_models[0].supports_vision, Some(true));
     api.shutdown().await;
 }
 

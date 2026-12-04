@@ -2491,16 +2491,21 @@
             "type": "string"
           },
           "supports_tools": {
-            "type": "boolean"
+            "description": "`null` when nothing reports it: unknown, never assumed.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "supports_vision": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
-          "id",
-          "supports_tools",
-          "supports_vision"
+          "id"
         ],
         "type": "object"
       },

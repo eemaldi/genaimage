@@ -114,6 +114,8 @@ pub struct BatchPlan {
     pub inherited_inputs: Vec<InheritedInput>,
     pub checkpoint_profile: Option<PlannedProfile>,
     pub character: Option<CharacterLink>,
+    /// Every model file any item selects, sorted and free of duplicates.
+    pub model_files: Vec<crate::model_files::SelectedModelFile>,
     pub items: Vec<PlannedItem>,
 }
 

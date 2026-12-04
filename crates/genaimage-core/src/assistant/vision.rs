@@ -362,8 +362,8 @@ mod tests {
         async fn list_models(&self) -> Result<Vec<LlmModel>> {
             Ok(vec![LlmModel {
                 id: "vision-test".to_owned(),
-                supports_tools: false,
-                supports_vision: true,
+                supports_tools: Some(false),
+                supports_vision: Some(true),
             }])
         }
     }

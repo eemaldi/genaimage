@@ -13,6 +13,7 @@ pub mod image_backend;
 pub mod llm_context;
 pub mod llm_roles;
 pub mod media;
+pub mod model_files;
 pub mod models;
 pub mod orchestrator;
 pub mod pack;

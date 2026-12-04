@@ -1,5 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+
+  const capability = (reported: boolean | null | undefined) =>
+    reported === true
+      ? 'supported'
+      : reported === false
+        ? 'not supported'
+        : 'unknown';
   import { api, ApiProblemError } from '../../lib/api/client';
   import type { components } from '../../lib/api/schema';
   import Button from '../../lib/ui/Button.svelte';
@@ -429,9 +436,8 @@
               {#each result.llm_models ?? [] as model (model.id)}
                 <li>
                   <strong>{model.id}</strong> — tools:
-                  {model.supports_tools ? 'supported' : 'not supported'};
-                  vision:
-                  {model.supports_vision ? 'supported' : 'not supported'}
+                  {capability(model.supports_tools)}; vision:
+                  {capability(model.supports_vision)}
                 </li>
               {/each}
             </ul>

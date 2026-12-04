@@ -381,11 +381,14 @@ async fn resolve(
         .preview_batch(&derivation.request)
         .await
         .map_err(batch_error)?;
+    let model_check =
+        super::generation::check_model_files(harness, &workflow, plan.model_files.clone()).await?;
     let character = match &arguments.character {
         Some(link) => Some(character_summary(harness, link).await?),
         None => None,
     };
-    let preview = preview_value(&derivation, &plan, character);
+    let mut preview = preview_value(&derivation, &plan, character);
+    preview["model_check"] = json!(model_check);
     Ok((derivation, plan, preview))
 }
 
@@ -559,7 +562,7 @@ impl AssistantTool for SubmitVariationsTool {
     }
 
     fn description(&self) -> &str {
-        "Create up to 16 variations of one exactly reviewed run after the user confirms them: the same workflow revision, preset, checkpoint profile, character link and shared parameters, differing only in one swept parameter. Give sweep exactly one of: seeds [explicit integers], count N (the server generates N distinct seeds from the confirmation, so the seeds the user sees on the card are the seeds that run), or parameter with values (a one-parameter grid, for example cfg or a prompt). Name seed_parameter only when the workflow has several seed parameters. Do not set the swept parameter in parameters. The card lists every item and the shared values with their sources. The workflow revision, profile revision and character link are re-checked at submission, and the confirmation ID is the idempotency key. The result lists each item's run_id and status; each item is accepted by ComfyUI, not finished: check run_status before calling any of them queued, running or done. A failure or partial result names what was written: never resubmit it. Pin workflow_revision from inspect_workflow. Name a checkpoint_profile only with its checkpoint_profile_revision. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's."
+        "Create up to 16 variations of one exactly reviewed run after the user confirms them: the same workflow revision, preset, checkpoint profile, character link and shared parameters, differing only in one swept parameter. Give sweep exactly one of: seeds [explicit integers], count N (the server generates N distinct seeds from the confirmation, so the seeds the user sees on the card are the seeds that run), or parameter with values (a one-parameter grid, for example cfg or a prompt). Name seed_parameter only when the workflow has several seed parameters. Do not set the swept parameter in parameters. The card lists every item and the shared values with their sources. The workflow revision, profile revision and character link are re-checked at submission, and the confirmation ID is the idempotency key. The result lists each item's run_id and status; each item is accepted by ComfyUI, not finished: check run_status before calling any of them queued, running or done. A failure or partial result names what was written: never resubmit it. Pin workflow_revision from inspect_workflow. Name a checkpoint_profile only with its checkpoint_profile_revision. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's. An unknown workflow_id is refused with the installed workflow IDs (\"workflow changed\" means a known workflow has a new revision). A checkpoint or other model file ComfyUI does not list is refused with the installed choices. The result's model_check is verified, not_applicable or not_performed; not_performed means ComfyUI could not be asked, so the files are unchecked, never passed."
     }
 
     fn json_schema(&self) -> Value {

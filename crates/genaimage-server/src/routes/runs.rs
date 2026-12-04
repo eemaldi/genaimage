@@ -495,6 +495,9 @@ pub(super) fn problem(error: HarnessError) -> Problem {
             })
         }
         HarnessError::WorkflowChanged => return Problem::workflow_changed(),
+        HarnessError::WorkflowNotFound { .. } => {
+            return Problem::workflow_not_found(error.to_string())
+        }
         HarnessError::CheckpointProfileChanged => return Problem::checkpoint_profile_changed(),
         HarnessError::WorkflowAmbiguous(detail) => {
             return Problem::workflow_ambiguous(detail.clone())

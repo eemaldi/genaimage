@@ -885,40 +885,39 @@ impl Harness {
                 loaded.verify_revision(revision)?;
                 Ok(Some(loaded))
             }
-            Ok(None) | Err(HarnessError::Workflow(_)) if revision.is_some() => {
+            Ok(None) if revision.is_some() => Err(self.workflow_not_found(id)),
+            Err(HarnessError::Workflow(_)) if revision.is_some() => {
                 Err(HarnessError::WorkflowChanged)
             }
             result => result,
         }
     }
 
+    /// The error for an ID no installed workflow has, naming the IDs that resolve.
+    pub fn workflow_not_found(&self, id: &str) -> HarnessError {
+        let installed = self
+            .discover_workflows()
+            .map(|discovery| discovery.indexable_manifest_paths.into_keys().collect())
+            .unwrap_or_default();
+        HarnessError::WorkflowNotFound {
+            id: id.to_owned(),
+            installed,
+        }
+    }
+
     /// Returns required node classes absent from the backend, or an error if
     /// the check could not be completed.
     pub async fn missing_workflow_nodes(&self, workflow: &Value) -> Result<Vec<String>> {
-        let nodes = workflow.as_object().ok_or_else(|| {
-            HarnessError::Workflow("API workflow root must be an object".to_owned())
-        })?;
-        let class_types: BTreeSet<String> = nodes
-            .values()
-            .filter_map(|node| node.get("class_type").and_then(Value::as_str))
-            .map(str::to_owned)
-            .collect();
-        let missing_class_types: Vec<&str> = nodes
-            .iter()
-            .filter_map(|(node_id, node)| {
-                node.get("class_type")
-                    .and_then(Value::as_str)
-                    .is_none()
-                    .then_some(node_id.as_str())
-            })
-            .collect();
-        if !missing_class_types.is_empty() {
-            return Err(HarnessError::Workflow(format!(
-                "nodes {} are missing class_type",
-                missing_class_types.join(", ")
-            )));
-        }
+        let class_types = workflow_class_types(workflow)?;
         let available = self.backend.object_info().await?;
+        self.missing_node_classes(class_types, &available)
+    }
+
+    fn missing_node_classes(
+        &self,
+        class_types: BTreeSet<String>,
+        available: &Value,
+    ) -> Result<Vec<String>> {
         let available = available.as_object().ok_or_else(|| {
             self.backend_error(format!(
                 "{} /object_info did not return an object; cannot validate nodes",
@@ -931,14 +930,28 @@ impl Harness {
             .collect())
     }
 
-    async fn validate_workflow_nodes(&self, workflow: &Value) -> Result<()> {
-        let unavailable = self.missing_workflow_nodes(workflow).await?;
+    /// Refuses a bound graph whose node types or selected model files the
+    /// backend does not have. The backend is asked once; if it cannot answer,
+    /// the error says so and nothing is submitted.
+    async fn validate_against_backend(
+        &self,
+        loaded: &LoadedWorkflow,
+        files: Vec<crate::model_files::SelectedModelFile>,
+        bound: &Value,
+    ) -> Result<()> {
+        let class_types = workflow_class_types(bound)?;
+        let available = self.backend.object_info().await?;
+        let unavailable = self.missing_node_classes(class_types, &available)?;
         if !unavailable.is_empty() {
             return Err(HarnessError::Workflow(format!(
                 "{} does not provide required node types: {}",
                 self.backend.name(),
                 unavailable.join(", ")
             )));
+        }
+        let report = crate::model_files::check_model_files(loaded, files, Ok(&available));
+        if let Some(problems) = crate::model_files::refusal(&report) {
+            return Err(HarnessError::Workflow(problems));
         }
         Ok(())
     }
@@ -1580,9 +1593,7 @@ impl Harness {
                 return Err(HarnessError::InvalidRunRequest("Use a version containing only letters, digits, hyphens, underscores or dots, other than '.' and '..'.".into()));
             }
             self.load_api_workflow(&request.workflow, request.workflow_revision.as_deref())?
-                .ok_or_else(|| {
-                    HarnessError::Workflow(format!("workflow '{}' was not found", request.workflow))
-                })?
+                .ok_or_else(|| self.workflow_not_found(&request.workflow))?
         } else {
             let loaded = self.load_workflow(&request.workflow)?;
             loaded.verify_revision(request.workflow_revision.as_deref())?;
@@ -1650,7 +1661,12 @@ impl Harness {
         } else {
             (None, None)
         };
-        before_deadline(deadline, self.validate_workflow_nodes(&bound.workflow)).await?;
+        let files = crate::model_files::selected_model_files(&loaded, &bound.workflow);
+        before_deadline(
+            deadline,
+            self.validate_against_backend(&loaded, files, &bound.workflow),
+        )
+        .await?;
 
         let run_id = format!("run-{}", Uuid::new_v4());
         let prompt_id = Uuid::new_v4().to_string();
@@ -2917,3 +2933,25 @@ mod batch_tests;
 mod lost_tests;
 #[cfg(test)]
 mod tests;
+
+fn workflow_class_types(workflow: &Value) -> Result<BTreeSet<String>> {
+    let nodes = workflow
+        .as_object()
+        .ok_or_else(|| HarnessError::Workflow("API workflow root must be an object".to_owned()))?;
+    let missing: Vec<&str> = nodes
+        .iter()
+        .filter(|(_, node)| node.get("class_type").and_then(Value::as_str).is_none())
+        .map(|(node_id, _)| node_id.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(HarnessError::Workflow(format!(
+            "nodes {} are missing class_type",
+            missing.join(", ")
+        )));
+    }
+    Ok(nodes
+        .values()
+        .filter_map(|node| node.get("class_type").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect())
+}

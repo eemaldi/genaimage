@@ -126,9 +126,7 @@ impl Harness {
         }
         let loaded = self
             .load_api_workflow(&request.workflow, Some(&request.workflow_revision))?
-            .ok_or_else(|| {
-                HarnessError::Workflow(format!("workflow '{}' was not found", request.workflow))
-            })?;
+            .ok_or_else(|| self.workflow_not_found(&request.workflow))?;
         loaded.preset_values(request.preset.as_deref())?;
         let defined = |name: &str| loaded.manifest.parameters.get(name);
         for name in request.sweep_names() {
@@ -177,6 +175,7 @@ impl Harness {
             )));
         }
         let mut items = Vec::new();
+        let mut model_files = std::collections::BTreeSet::new();
         let mut inherited_inputs = Vec::new();
         let mut preview_bytes = 0_usize;
         let (mut invalid, mut reported) = (0, Vec::new());
@@ -201,9 +200,12 @@ impl Harness {
                 }
                 continue;
             }
-            let effective_parameters = loaded
-                .bind(request.preset.as_deref(), &layered.overrides)?
-                .parameters;
+            let bound = loaded.bind(request.preset.as_deref(), &layered.overrides)?;
+            model_files.extend(crate::model_files::selected_model_files(
+                &loaded,
+                &bound.workflow,
+            ));
+            let effective_parameters = bound.parameters;
             let no_profile_values = BTreeMap::new();
             let value_sources = loaded
                 .effective_values(
@@ -258,6 +260,7 @@ impl Harness {
             inherited_inputs,
             checkpoint_profile,
             character: request.character.clone(),
+            model_files: model_files.into_iter().collect(),
             items,
         };
         Ok((loaded, plan))
@@ -316,7 +319,8 @@ impl Harness {
             return self.resume_existing(existing, true).await;
         }
         let (loaded, plan) = self.plan_batch(&request).await?;
-        self.validate_workflow_nodes(&loaded.workflow).await?;
+        self.validate_against_backend(&loaded, plan.model_files.clone(), &loaded.workflow)
+            .await?;
         let id = format!("batch-{}", Uuid::new_v4());
         // Claim before the batch becomes visible, so restart recovery cannot
         // mark it interrupted while this driver is about to start.
@@ -554,6 +558,7 @@ impl Harness {
                 }
                 Err(
                     error @ (HarnessError::ShuttingDown
+                    | HarnessError::WorkflowNotFound { .. }
                     | HarnessError::WorkflowAmbiguous(_)
                     | HarnessError::WorkflowDiscoveryIncomplete { .. }),
                 ) => return Ok(Some(error.to_string())),

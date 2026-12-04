@@ -35,6 +35,10 @@ pub enum HarnessError {
     WorkflowAmbiguous(String),
     #[error("The workflow changed since you reviewed it.")]
     WorkflowChanged,
+    /// No installed workflow has this ID. `installed` is the sorted list of IDs
+    /// that resolve now; the message names them, so a client may show it verbatim.
+    #[error("{}", workflow_not_found_message(id, installed))]
+    WorkflowNotFound { id: String, installed: Vec<String> },
     #[error("The checkpoint profile changed since it was reviewed.")]
     CheckpointProfileChanged,
     /// A changed copy of a run is pinned to the run's own workflow revision.
@@ -189,4 +193,25 @@ fn spec_conflict_message(character_id: &str, based_on: Option<u32>, latest: Opti
         describe(based_on),
         describe(latest)
     )
+}
+
+const MAX_LISTED_WORKFLOW_IDS: usize = 25;
+
+fn workflow_not_found_message(id: &str, installed: &[String]) -> String {
+    let listed = installed
+        .iter()
+        .take(MAX_LISTED_WORKFLOW_IDS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = installed.len().saturating_sub(MAX_LISTED_WORKFLOW_IDS);
+    match (installed.is_empty(), more) {
+        (true, _) => format!("Workflow '{id}' was not found: no workflows are installed."),
+        (false, 0) => {
+            format!("Workflow '{id}' was not found. Installed workflow IDs: {listed}.")
+        }
+        (false, more) => format!(
+            "Workflow '{id}' was not found. Installed workflow IDs: {listed} and {more} more (list_workflows shows all)."
+        ),
+    }
 }

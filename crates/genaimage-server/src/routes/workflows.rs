@@ -52,6 +52,7 @@ fn internal_error(error: impl std::fmt::Display) -> Problem {
 fn workflow_error(error: HarnessError) -> Problem {
     match error {
         HarnessError::WorkflowChanged => Problem::workflow_changed(),
+        HarnessError::WorkflowNotFound { .. } => Problem::workflow_not_found(error.to_string()),
         HarnessError::WorkflowAmbiguous(detail) => Problem::workflow_ambiguous(detail),
         error => internal_error(error),
     }

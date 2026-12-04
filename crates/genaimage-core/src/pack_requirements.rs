@@ -223,6 +223,13 @@ pub fn check_requirements(
     result(status, None, node_classes, models)
 }
 
+/// Whether `input` of a `class` node names a model file that ComfyUI lists.
+pub(crate) fn is_model_loader(class: &str, input: &str) -> bool {
+    FOLDER_LOADERS
+        .iter()
+        .any(|(_, loader, loader_input)| *loader == class && *loader_input == input)
+}
+
 fn loader_for(folder: &str) -> Option<(&'static str, &'static str)> {
     FOLDER_LOADERS
         .iter()

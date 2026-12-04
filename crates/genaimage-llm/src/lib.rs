@@ -348,7 +348,8 @@ impl LlmProvider for OpenAiCompatibleProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<LlmModel>> {
-        self.model_entries()
+        let listed = self
+            .model_entries()
             .await?
             .iter()
             .map(|model| {
@@ -357,13 +358,22 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     .and_then(Value::as_str)
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| self.error("model listing contains a model without an ID"))?;
-                Ok(LlmModel {
-                    id: id.to_owned(),
-                    supports_tools: explicit_capability(model, "tools").unwrap_or(true),
-                    supports_vision: explicit_capability(model, "vision").unwrap_or(true),
-                })
+                Ok((id.to_owned(), listed_capabilities(Some(model))))
             })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(stream::iter(listed)
+            .map(|(id, listed)| async move {
+                let shown = self.ollama_capabilities(&id).await.unwrap_or_default();
+                let reported = merged_capabilities(shown, listed);
+                LlmModel {
+                    id,
+                    supports_tools: reported.tools,
+                    supports_vision: reported.vision,
+                }
+            })
+            .buffered(MODEL_DETAIL_CONCURRENCY)
             .collect()
+            .await)
     }
 
     async fn reported_capabilities(&self, model: &str) -> Result<ReportedCapabilities> {
@@ -372,11 +382,27 @@ impl LlmProvider for OpenAiCompatibleProvider {
         let entry = entries
             .iter()
             .find(|entry| entry.get("id").and_then(Value::as_str) == Some(model));
-        let listed = |name| entry.and_then(|entry| explicit_capability(entry, name));
-        Ok(ReportedCapabilities {
-            tools: shown.tools.or_else(|| listed("tools")),
-            vision: shown.vision.or_else(|| listed("vision")),
-        })
+        Ok(merged_capabilities(shown, listed_capabilities(entry)))
+    }
+}
+
+fn listed_capabilities(entry: Option<&Value>) -> ReportedCapabilities {
+    let listed = |name| entry.and_then(|entry| explicit_capability(entry, name));
+    ReportedCapabilities {
+        tools: listed("tools"),
+        vision: listed("vision"),
+    }
+}
+
+/// What Ollama's `/api/show` reports wins; the model listing's explicit flags
+/// fill the gaps. A capability nobody reports stays `None`: unknown.
+fn merged_capabilities(
+    shown: ReportedCapabilities,
+    listed: ReportedCapabilities,
+) -> ReportedCapabilities {
+    ReportedCapabilities {
+        tools: shown.tools.or(listed.tools),
+        vision: shown.vision.or(listed.vision),
     }
 }
 
@@ -429,6 +455,8 @@ struct RequestCapabilities<'a> {
     tools: bool,
     images: bool,
 }
+
+const MODEL_DETAIL_CONCURRENCY: usize = 8;
 
 fn explicit_capability(model: &Value, name: &str) -> Option<bool> {
     model

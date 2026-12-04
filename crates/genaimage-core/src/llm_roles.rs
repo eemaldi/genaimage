@@ -55,8 +55,8 @@ pub enum AssistantUnavailable {
 pub struct LlmRoleBinding {
     provider: Arc<dyn LlmProvider>,
     model: String,
-    supports_tools: bool,
-    supports_vision: bool,
+    supports_tools: Option<bool>,
+    supports_vision: Option<bool>,
 }
 
 impl std::fmt::Debug for LlmRoleBinding {
@@ -79,11 +79,12 @@ impl LlmRoleBinding {
         &self.model
     }
 
-    pub const fn supports_tools(&self) -> bool {
+    /// `None` is unknown: a request is attempted, and the server may refuse it.
+    pub const fn supports_tools(&self) -> Option<bool> {
         self.supports_tools
     }
 
-    pub const fn supports_vision(&self) -> bool {
+    pub const fn supports_vision(&self) -> Option<bool> {
         self.supports_vision
     }
 
@@ -94,7 +95,7 @@ impl LlmRoleBinding {
                 request.model, self.model
             )));
         }
-        if !request.tools.is_empty() && !self.supports_tools {
+        if !request.tools.is_empty() && self.supports_tools == Some(false) {
             return Err(HarnessError::Configuration(format!(
                 "model '{}' lacks the required tools capability",
                 self.model
@@ -103,7 +104,7 @@ impl LlmRoleBinding {
         let has_images = request.messages.iter().any(|message| {
             matches!(message, ChatMessage::User(content) if content.iter().any(|part| matches!(part, ChatContent::Image { .. })))
         });
-        if has_images && !self.supports_vision {
+        if has_images && self.supports_vision == Some(false) {
             return Err(HarnessError::Configuration(format!(
                 "model '{}' lacks the required vision capability",
                 self.model
@@ -139,8 +140,8 @@ pub struct LlmHealthSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LlmModelSnapshot {
     pub id: String,
-    pub supports_tools: bool,
-    pub supports_vision: bool,
+    pub supports_tools: Option<bool>,
+    pub supports_vision: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -258,7 +259,7 @@ impl LlmRoles {
             })?;
         let (supports_tools, supports_vision) = self.capabilities(probed);
         match role {
-            LlmRole::Vision if !supports_vision => {
+            LlmRole::Vision if supports_vision == Some(false) => {
                 return Err(AssistantUnavailable::CapabilityUnsupported {
                     model: model.to_owned(),
                     capability: LlmCapability::Vision,
@@ -473,15 +474,17 @@ impl LlmRoles {
         )
     }
 
-    pub(crate) fn capabilities(&self, model: &LlmModel) -> (bool, bool) {
+    /// A configured override wins, then what the server reported; `None` is
+    /// unknown, never assumed.
+    pub fn capabilities(&self, model: &LlmModel) -> (Option<bool>, Option<bool>) {
         let override_capabilities = self.capability_overrides.get(&model.id);
         (
             override_capabilities
                 .and_then(|value| value.tools)
-                .unwrap_or(model.supports_tools),
+                .or(model.supports_tools),
             override_capabilities
                 .and_then(|value| value.vision)
-                .unwrap_or(model.supports_vision),
+                .or(model.supports_vision),
         )
     }
 
@@ -494,15 +497,22 @@ impl LlmRoles {
             return self.unavailable_role(role, format!("Model '{model}' was not found."));
         };
         let (_, vision) = self.capabilities(probed);
-        let capability = match role {
-            LlmRole::Text => None,
-            LlmRole::Vision => (!vision).then_some("vision"),
-        };
-        if let Some(capability) = capability {
-            return self.unavailable_role(
-                role,
-                format!("Model '{model}' lacks the required {capability} capability."),
-            );
+        if role == LlmRole::Vision {
+            match vision {
+                Some(false) => {
+                    return self.unavailable_role(
+                        role,
+                        format!("Model '{model}' lacks the required vision capability."),
+                    )
+                }
+                None => {
+                    return self.unavailable_role(
+                        role,
+                        format!("Whether model '{model}' supports vision is unknown: the server does not report it. Declare it under llm.capabilities if the model accepts images."),
+                    )
+                }
+                Some(true) => {}
+            }
         }
         LlmRoleHealth {
             status: LlmRoleStatus::Ok,
@@ -596,13 +606,13 @@ mod tests {
             models: vec![
                 LlmModel {
                     id: "text".into(),
-                    supports_tools: false,
-                    supports_vision: false,
+                    supports_tools: Some(false),
+                    supports_vision: Some(false),
                 },
                 LlmModel {
                     id: "vision".into(),
-                    supports_tools: false,
-                    supports_vision: false,
+                    supports_tools: Some(false),
+                    supports_vision: Some(false),
                 },
             ],
             ..FakeProvider::default()
@@ -677,8 +687,8 @@ mod tests {
         let provider = Arc::new(FakeProvider {
             models: vec![LlmModel {
                 id: "text".into(),
-                supports_tools: false,
-                supports_vision: false,
+                supports_tools: Some(false),
+                supports_vision: Some(false),
             }],
             ..FakeProvider::default()
         });

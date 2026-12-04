@@ -83,8 +83,9 @@ pub struct LlmRoleHealth {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct LlmModel {
     pub id: String,
-    pub supports_tools: bool,
-    pub supports_vision: bool,
+    /// `null` when nothing reports it: unknown, never assumed.
+    pub supports_tools: Option<bool>,
+    pub supports_vision: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

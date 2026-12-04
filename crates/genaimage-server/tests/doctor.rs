@@ -346,15 +346,16 @@ async fn capabilities_are_reported_only_with_evidence() {
     let (_llm, url) = llm(script.clone()).await;
     let api = configured(&url, &env).await;
     let unknown = report(&api).await;
-    for id in ["llm.text", "llm.vision"] {
-        assert!(
-            check(&unknown, id)
-                .summary
-                .contains("tools: unknown, vision: unknown"),
-            "{}",
-            check(&unknown, id).summary
-        );
-    }
+    assert!(
+        check(&unknown, "llm.text")
+            .summary
+            .contains("tools: unknown, vision: unknown"),
+        "{}",
+        check(&unknown, "llm.text").summary
+    );
+    let vision = check(&unknown, "llm.vision");
+    assert_eq!(vision.status, DoctorStatus::Warning, "{}", vision.summary);
+    assert!(vision.summary.contains("unknown"), "{}", vision.summary);
     api.shutdown().await;
 
     let shown = json!({"assistant": ["completion", "tools"], "looker": ["completion", "vision"]});
@@ -743,4 +744,91 @@ async fn event_sink_failures_surface_in_the_endpoint_report() {
     assert!(failing.items[0].contains("HTTP 503"));
     assert!(failing.fix.is_some());
     api.shutdown().await;
+}
+
+const SETTINGS_TEST: &str = "/api/v1/settings/test?service=llm";
+
+async fn settled_health(api: &ApiHarness) -> genaimage_api::HealthResponse {
+    for _ in 0..40 {
+        let health: genaimage_api::HealthResponse = api.get_json("/api/v1/health").await;
+        let waiting = health.llm_vision.as_ref().is_some_and(|role| {
+            role.reason
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with("Waiting"))
+        });
+        if !waiting {
+            return health;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the LLM probe never settled");
+}
+
+async fn reported(
+    shown: serde_json::Value,
+    vision_model: &str,
+) -> (
+    genaimage_api::SettingsTestResponse,
+    genaimage_api::HealthResponse,
+    DoctorReport,
+) {
+    let listing = json!({"object": "list", "data": [{"id": "assistant"}, {"id": vision_model}]});
+    let script = FakeLlmScript::default()
+        .with_models_response(listing)
+        .with_ollama_show(shown);
+    let (_llm, url) = llm(script).await;
+    let api = configured(&url, &[("GENAIMAGE_LLM_VISION_MODEL", vision_model)]).await;
+    let models: genaimage_api::SettingsTestResponse = api
+        .post_json(SETTINGS_TEST, &json!({"llm.base_url": url}))
+        .await;
+    let health = settled_health(&api).await;
+    let doctor = report(&api).await;
+    api.shutdown().await;
+    (models, health, doctor)
+}
+
+#[tokio::test]
+async fn a_model_reported_without_vision_is_no_in_models_health_and_doctor() {
+    let shown = json!({"assistant": ["completion", "tools"], "text-only": ["completion", "tools"]});
+    let (models, health, doctor) = reported(shown, "text-only").await;
+    let model = models
+        .llm_models
+        .iter()
+        .find(|m| m.id == "text-only")
+        .unwrap();
+    assert_eq!(
+        (model.supports_tools, model.supports_vision),
+        (Some(true), Some(false))
+    );
+    let vision = health.llm_vision.unwrap();
+    assert_eq!(vision.status, genaimage_api::HealthStatus::Unavailable);
+    assert!(vision
+        .reason
+        .unwrap()
+        .contains("lacks the required vision capability"));
+    let check = check(&doctor, "llm.vision");
+    assert_eq!(check.status, DoctorStatus::Error, "{}", check.summary);
+    assert!(
+        check.summary.contains("image input support"),
+        "{}",
+        check.summary
+    );
+}
+
+#[tokio::test]
+async fn a_model_with_no_reported_capabilities_is_unknown_in_models_health_and_doctor() {
+    let shown = json!({"assistant": ["completion", "tools"]});
+    let (models, health, doctor) = reported(shown, "mystery").await;
+    let model = models
+        .llm_models
+        .iter()
+        .find(|m| m.id == "mystery")
+        .unwrap();
+    assert_eq!((model.supports_tools, model.supports_vision), (None, None));
+    let vision = health.llm_vision.unwrap();
+    assert_eq!(vision.status, genaimage_api::HealthStatus::Unavailable);
+    assert!(vision.reason.unwrap().contains("unknown"));
+    let check = check(&doctor, "llm.vision");
+    assert_eq!(check.status, DoctorStatus::Warning, "{}", check.summary);
+    assert!(check.summary.contains("unknown"), "{}", check.summary);
 }

@@ -83,6 +83,16 @@ impl Problem {
         .with_type("urn:genaimage:problem:checkpoint-profile-changed")
     }
 
+    /// No installed workflow has the ID; the detail lists the IDs that exist.
+    pub(crate) fn workflow_not_found(detail: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            detail,
+            "Use a workflow ID from the workflow list, then review the run again.",
+        )
+        .with_type("urn:genaimage:problem:workflow-not-found")
+    }
+
     /// Several manifests claim one workflow ID; the detail names every claimant.
     pub(crate) fn workflow_ambiguous(detail: impl Into<String>) -> Self {
         Self::new(

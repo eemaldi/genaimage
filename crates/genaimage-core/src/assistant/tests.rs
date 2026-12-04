@@ -73,8 +73,8 @@ impl LlmProvider for FakeLlm {
     async fn list_models(&self) -> Result<Vec<LlmModel>> {
         Ok(vec![LlmModel {
             id: "text-model".into(),
-            supports_tools: false,
-            supports_vision: false,
+            supports_tools: Some(false),
+            supports_vision: Some(false),
         }])
     }
 }
@@ -599,8 +599,8 @@ impl LlmProvider for ScriptedLlm {
     async fn list_models(&self) -> Result<Vec<LlmModel>> {
         Ok(vec![LlmModel {
             id: "text-model".into(),
-            supports_tools: true,
-            supports_vision: false,
+            supports_tools: Some(true),
+            supports_vision: Some(false),
         }])
     }
 }
@@ -1072,8 +1072,8 @@ async fn a_model_without_tool_support_fails_without_dropping_the_tool_list() {
         async fn list_models(&self) -> Result<Vec<LlmModel>> {
             Ok(vec![LlmModel {
                 id: "text-model".into(),
-                supports_tools: false,
-                supports_vision: false,
+                supports_tools: Some(false),
+                supports_vision: Some(false),
             }])
         }
     }
@@ -1152,8 +1152,8 @@ async fn a_model_that_loses_tool_support_cannot_claim_confirmation() {
         async fn list_models(&self) -> Result<Vec<LlmModel>> {
             Ok(vec![LlmModel {
                 id: "text-model".into(),
-                supports_tools: false,
-                supports_vision: false,
+                supports_tools: Some(false),
+                supports_vision: Some(false),
             }])
         }
     }

@@ -1096,7 +1096,12 @@ fn role_check(
             format!("Model '{model}' reports no image input support."),
             format!("Set `{key}` to a vision-capable model, or, if '{model}' does accept images, declare it with `vision = true` under {table} in genaimage.toml."),
         ),
-        Ok(binding) if !is_vision && (!binding.supports_tools() || tools == Some(false)) => DoctorCheck::warning(
+        Ok(_) if is_vision && vision.is_none() => DoctorCheck::warning(
+            id,
+            format!("Whether model '{model}' supports image input is unknown: the server does not report it."),
+            format!("Vision review will try the model and may fail. To confirm it, declare `vision = true` (or `false`) under {table} in genaimage.toml."),
+        ),
+        Ok(binding) if !is_vision && (binding.supports_tools() == Some(false) || tools == Some(false)) => DoctorCheck::warning(
             id,
             format!("Model '{model}' does not report tool-calling support."),
             format!("Assistant tools will be refused. Set `{key}` to a tool-capable model, or declare `tools = true` under {table} in genaimage.toml if it does support tools."),
@@ -1430,8 +1435,8 @@ mod tests {
         async fn list_models(&self) -> crate::Result<Vec<LlmModel>> {
             Ok(vec![LlmModel {
                 id: "m".into(),
-                supports_tools: true,
-                supports_vision: false,
+                supports_tools: Some(true),
+                supports_vision: Some(false),
             }])
         }
 

@@ -430,7 +430,7 @@ fn load_workflow(
 ) -> Result<crate::LoadedWorkflow> {
     harness
         .load_api_workflow(workflow_id, revision)?
-        .ok_or_else(|| HarnessError::Workflow(format!("workflow '{workflow_id}' was not found")))
+        .ok_or_else(|| harness.workflow_not_found(workflow_id))
 }
 
 fn proposal_error(issues: Vec<crate::assistant::suggest::ProposalIssue>) -> HarnessError {

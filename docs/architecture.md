@@ -195,7 +195,9 @@ Core `LlmRoles` is the public gate for assistant routes. `text()` and
 `vision()` return a role binding only for the exact configured model and never
 fall back to the other role. A text binding requires a configured, reachable,
 listed model but does not itself require tools support; a vision binding still
-requires vision support. Capability metadata remains available for reporting.
+requires vision support (`Some(false)` refuses it; unknown is attempted and
+reported as unknown, never as supported). Capability metadata remains available
+for reporting.
 `LlmRoleBinding::check_request` rejects a mismatched model and known unsupported
 tools or vision capabilities before every provider call. The settings
 API never serialises the LLM API key; it exposes only `api_key_set` and accepts
@@ -1684,3 +1686,18 @@ client cannot represent integers outside JavaScript’s safe range exactly; the 
 instead of presenting rounded values as exact. Validation checks defaults
 without overrides; it is not an approval or a guarantee that later
 user-supplied values are valid.
+
+## Not-found workflows and model files
+
+`load_api_workflow` returns `HarnessError::WorkflowNotFound { id, installed }`
+for an unknown ID even when a revision is pinned; `WorkflowChanged` means a
+known workflow has another revision. Run proposals, previews, submissions and
+batches check the model files a run selects (`CheckpointLoaderSimple`,
+`LoraLoader`, `VAELoader` and the other loaders in `pack_requirements`) with
+`model_files::check_model_files` against ComfyUI's `/object_info`. A file
+ComfyUI does not list is a validation error naming the installed choices.
+Proposals and previews carry `model_check` with status `verified`,
+`not_applicable` or `not_performed`; when ComfyUI cannot be asked the status is
+`not_performed` with its reason, and the preview is still shown. Submission
+needs ComfyUI anyway and fails with its error, so nothing unchecked is sent.
+

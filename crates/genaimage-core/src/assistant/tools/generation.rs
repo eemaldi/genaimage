@@ -125,6 +125,8 @@ pub(super) async fn resolve_run(harness: &Arc<Harness>, arguments: &RunArguments
     };
     let preset = arguments.preset.as_deref();
     let bound = workflow.bind(preset, &layered.overrides)?;
+    let files = crate::model_files::selected_model_files(&workflow, &bound.workflow);
+    let model_check = check_model_files(harness, &workflow, files).await?;
     let mut parameters = bound.parameters;
     let mut inherited = Vec::new();
     for (name, definition, value) in workflow.inherited_inputs(preset, &layered.overrides)? {
@@ -173,8 +175,32 @@ pub(super) async fn resolve_run(harness: &Arc<Harness>, arguments: &RunArguments
         "parameters": parameters,
         "effective_values": effective_values,
         "inherited_inputs": inherited,
+        "model_check": model_check,
         "issues": []
     }))
+}
+
+/// A model file ComfyUI does not list refuses the proposal and names the
+/// installed choices. A check that could not be made is part of the result.
+pub(super) async fn check_model_files(
+    harness: &Arc<Harness>,
+    workflow: &LoadedWorkflow,
+    files: Vec<crate::model_files::SelectedModelFile>,
+) -> Result<crate::model_files::ModelFileCheck> {
+    let report = harness.check_selected_model_files(workflow, files).await;
+    if report.problems.is_empty() {
+        return Ok(report.check);
+    }
+    Err(proposal_error(
+        report
+            .problems
+            .into_iter()
+            .map(|problem| crate::assistant::suggest::ProposalIssue {
+                field: format!("parameters.{}", problem.parameter),
+                reason: problem.reason,
+            })
+            .collect(),
+    ))
 }
 
 pub(super) async fn layer(
@@ -268,7 +294,7 @@ impl AssistantTool for ProposeRunTool {
     }
 
     fn description(&self) -> &str {
-        "Validate a pinned run proposal without submitting it. The result shows every effective value with its source (default, checkpoint_profile, preset or user), inherited workflow inputs, the checkpoint profile and revision, and the character link. Pin workflow_revision from inspect_workflow for the same workflow_id, and put every workflow value, including checkpoint, prompt and seed, inside parameters, never at the top level. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's. It never submits."
+        "Validate a pinned run proposal without submitting it. The result shows every effective value with its source (default, checkpoint_profile, preset or user), inherited workflow inputs, the checkpoint profile and revision, and the character link. Pin workflow_revision from inspect_workflow for the same workflow_id, and put every workflow value, including checkpoint, prompt and seed, inside parameters, never at the top level. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's. It never submits. An unknown workflow_id is refused with the installed workflow IDs (\"workflow changed\" means a known workflow has a new revision). A checkpoint or other model file ComfyUI does not list is refused with the installed choices. The result's model_check is verified, not_applicable or not_performed; not_performed means ComfyUI could not be asked, so the files are unchecked, never passed."
     }
 
     fn json_schema(&self) -> Value {
@@ -300,7 +326,7 @@ impl AssistantTool for SubmitRunTool {
     }
 
     fn description(&self) -> &str {
-        "Submit one exactly reviewed run after the user confirms it. The confirmation card shows every effective value with its source, the pinned workflow revision, the checkpoint profile and its revision, and the character spec version. The workflow revision, profile revision and character link are re-checked at submission, and the confirmation ID is the idempotency key. A result without a run_id is a failure; a result with in_progress true is not yet confirmed as queued, so check run_status. Pin workflow_revision from inspect_workflow for the same workflow_id, and put every workflow value, including checkpoint, prompt and seed, inside parameters, never at the top level. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's."
+        "Submit one exactly reviewed run after the user confirms it. The confirmation card shows every effective value with its source, the pinned workflow revision, the checkpoint profile and its revision, and the character spec version. The workflow revision, profile revision and character link are re-checked at submission, and the confirmation ID is the idempotency key. A result without a run_id is a failure; a result with in_progress true is not yet confirmed as queued, so check run_status. Pin workflow_revision from inspect_workflow for the same workflow_id, and put every workflow value, including checkpoint, prompt and seed, inside parameters, never at the top level. Name a checkpoint_profile only with its checkpoint_profile_revision, taken from inspect_workflow or list_checkpoints for the exact checkpoint in parameters. Pass character {id, spec_version} only for a spec version you read to complete: true. Never choose image inputs: they are the user's. An unknown workflow_id is refused with the installed workflow IDs (\"workflow changed\" means a known workflow has a new revision). A checkpoint or other model file ComfyUI does not list is refused with the installed choices. The result's model_check is verified, not_applicable or not_performed; not_performed means ComfyUI could not be asked, so the files are unchecked, never passed."
     }
 
     fn json_schema(&self) -> Value {
