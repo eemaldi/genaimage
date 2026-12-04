@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::{characters::CharacterLink, workflow::GenerationMode, HarnessError, Result};
 
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1362,6 +1362,8 @@ const MIGRATION_18: &str = r#"
     ALTER TABLE runs ADD COLUMN derived_from TEXT REFERENCES runs(id);
 "#;
 const MIGRATION_19: &str = "ALTER TABLE runs ADD COLUMN lost_reason TEXT;";
+const MIGRATION_20: &str =
+    "ALTER TABLE assistant_conversations ADD COLUMN title_renamed INTEGER NOT NULL DEFAULT 0;";
 const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
     MIGRATION_1,
@@ -1382,6 +1384,7 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_17,
     MIGRATION_18,
     MIGRATION_19,
+    MIGRATION_20,
 ];
 
 // The first version that must already contain each table before migration.
@@ -1408,6 +1411,10 @@ const EXPECTED_TABLES: [(&str, i64, &str); 19] = [
 ];
 
 const RUN_COLUMNS_BY_VERSION: &[(i64, &str)] = &[
+    (
+        20,
+        "SELECT title_renamed FROM assistant_conversations LIMIT 0",
+    ),
     (19, "SELECT lost_reason FROM runs LIMIT 0"),
     (18, "SELECT derived_from FROM runs LIMIT 0"),
     (
@@ -2212,7 +2219,7 @@ mod submission_tests {
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(
-            SCHEMA_VERSION, 19,
+            SCHEMA_VERSION, 20,
             "add an upgrade test for each new migration"
         );
 
@@ -2688,6 +2695,37 @@ mod submission_tests {
     }
 
     #[test]
+    fn migration_from_version_19_marks_no_existing_title_as_renamed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        let connection = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..19] {
+            connection.execute_batch(migration).unwrap();
+        }
+        connection
+            .pragma_update(None, "user_version", 19_i64)
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO assistant_conversations (id, title, created_at, updated_at, model, system_prompt_template, system_prompt_sha256, system_prompt)
+                 VALUES ('c1', 'New conversation', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'm', 't', 'h', 'p');",
+            )
+            .unwrap();
+        drop(connection);
+
+        RunRepository::open(&path).unwrap();
+        let renamed: i64 = Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT title_renamed FROM assistant_conversations",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(renamed, 0);
+    }
+
+    #[test]
     fn migration_from_version_18_adds_an_empty_lost_reason_and_keeps_every_run() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("state.sqlite3");
@@ -2780,7 +2818,7 @@ mod submission_tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

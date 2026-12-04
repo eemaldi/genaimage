@@ -73,6 +73,14 @@
   let streamController: AbortController | undefined;
   let lifecycle = new AbortController();
 
+  const isToolOnlyTurn = (item: MessageItem) =>
+    item.kind === 'message' &&
+    item.role === 'assistant' &&
+    !item.text &&
+    !item.error &&
+    !item.notice &&
+    item.status === 'complete';
+  const shownItems = $derived(items.filter((item) => !isToolOnlyTurn(item)));
   const resultsByCall = $derived(
     new Map(
       items.flatMap((item) =>
@@ -437,15 +445,12 @@
   async function refreshTitle(id: string) {
     if (conversations.find((item) => item.id === id)?.title !== defaultTitle)
       return;
-    try {
-      const { title } = await api.getAssistantConversation(id, 1, {
-        signal: lifecycle.signal,
-      });
-      replaceTitle(id, title);
-    } catch {
-      /* The list keeps the placeholder until the next reload. */
-    }
+    await api
+      .getAssistantConversation(id, 1, { signal: lifecycle.signal })
+      .then(({ title }) => replaceTitle(id, title), keepPlaceholderTitle);
   }
+
+  function keepPlaceholderTitle() {}
 
   function startRename() {
     if (!selected) return;
@@ -901,7 +906,7 @@
         </form>
         {#if renameProblem}<ProblemDetails problem={renameProblem} />{/if}
       {:else}
-        <h2>{selected?.title ?? 'New chat'}</h2>
+        <h2>{selected?.title ?? defaultTitle}</h2>
       {/if}
     </div>
     <div class="assistant-header-actions">
@@ -989,11 +994,9 @@
         {#if !selectedId && !listLoading}
           <p>Type a message below to start a conversation.</p>
         {/if}
-        {#each items as item (item.id)}
+        {#each shownItems as item (item.id)}
           {#if item.conversationId === selectedId}
-            {#if item.kind === 'message' && item.role === 'assistant' && !item.text && !item.error && !item.notice && item.status === 'complete'}
-              <!-- A turn that only called tools has no words to show. -->
-            {:else if item.kind === 'message'}
+            {#if item.kind === 'message'}
               <article
                 class:assistant-message={item.role === 'assistant'}
                 class:user-message={item.role === 'user'}

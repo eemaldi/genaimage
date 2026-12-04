@@ -1172,7 +1172,7 @@ fn rename(
     }
     repository.guarded(|connection| {
         let changed = connection.execute(
-            "UPDATE assistant_conversations SET title = ?2 WHERE id = ?1",
+            "UPDATE assistant_conversations SET title = ?2, title_renamed = 1 WHERE id = ?1",
             params![conversation_id, title],
         )?;
         if changed == 0 {
@@ -1370,7 +1370,8 @@ fn append_message(
         )?;
         if let Some(title) = derived_title(&message) {
             connection.execute(
-                "UPDATE assistant_conversations SET title = ?2 WHERE id = ?1 AND title = ?3",
+                "UPDATE assistant_conversations SET title = ?2
+                 WHERE id = ?1 AND title_renamed = 0 AND title = ?3",
                 params![conversation_id, title, DEFAULT_CONVERSATION_TITLE],
             )?;
         }
