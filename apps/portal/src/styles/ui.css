@@ -31,7 +31,120 @@ h1 {
   line-height: var(--leading-title);
 }
 h2 {
-  line-height: var(--leading-title);
+  font-size: var(--text-heading);
+  line-height: var(--leading-heading);
+}
+h3 {
+  font-size: var(--text-subheading);
+  line-height: var(--leading-heading);
+}
+.text-small {
+  font-size: var(--text-small);
+}
+.text-muted {
+  color: var(--muted);
+}
+.stack {
+  display: grid;
+  gap: var(--stack-default);
+}
+.stack-tight {
+  display: grid;
+  gap: var(--stack-tight);
+}
+.page-section {
+  margin-block-start: var(--stack-section);
+}
+.page-intro {
+  color: var(--muted);
+  margin-block-end: var(--stack-default);
+}
+.ui-card {
+  display: grid;
+  align-content: start;
+  gap: var(--stack-tight);
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
+.ui-card > :where(h2, h3, p, ul) {
+  margin: 0;
+}
+.ui-card.raised {
+  box-shadow: var(--shadow-raised);
+}
+.ui-card.sunken {
+  background: var(--subtle);
+}
+.ui-card[data-tone] {
+  border-inline-start-width: 4px;
+}
+.ui-card[data-tone='success'] {
+  border-color: var(--success);
+  background: var(--success-surface);
+}
+.ui-card[data-tone='warning'] {
+  border-color: var(--warning);
+  background: var(--warning-surface);
+}
+.ui-card[data-tone='danger'] {
+  border-color: var(--danger);
+  background: var(--danger-surface);
+}
+.ui-card[data-tone='info'] {
+  border-color: var(--info);
+  background: var(--info-surface);
+}
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0.125rem var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: var(--text-small);
+  font-weight: var(--weight-strong);
+  line-height: var(--leading-heading);
+  white-space: nowrap;
+}
+.ui-badge[data-tone='success'] {
+  color: var(--success);
+  background: var(--success-surface);
+  border-color: var(--success);
+}
+.ui-badge[data-tone='warning'] {
+  color: var(--warning);
+  background: var(--warning-surface);
+  border-color: var(--warning);
+}
+.ui-badge[data-tone='danger'] {
+  color: var(--danger);
+  background: var(--danger-surface);
+  border-color: var(--danger);
+}
+.ui-badge[data-tone='info'] {
+  color: var(--info);
+  background: var(--info-surface);
+  border-color: var(--info);
+}
+.ui-empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--stack-tight);
+  padding: var(--space-5);
+  background: var(--subtle);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-panel);
+}
+.ui-empty > :where(h2, h3, p) {
+  margin: 0;
+}
+.ui-empty-title {
+  font-size: var(--text-subheading);
+  font-weight: var(--weight-strong);
 }
 .visually-hidden,
 .skip-link:not(:focus) {
