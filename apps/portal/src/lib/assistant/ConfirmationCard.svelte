@@ -28,9 +28,10 @@
     sourceLabel,
     toolCopy,
     type RunPins,
+    confirmationStatusBadge,
   } from './card-utils';
   import type { Confirmation } from './model';
-  import StatusBadge, { type Tone } from '../ui/StatusBadge.svelte';
+  import StatusBadge from '../ui/StatusBadge.svelte';
   import UploadValue from './UploadValue.svelte';
 
   let {
@@ -62,13 +63,6 @@
     },
   };
   const controller = new AbortController();
-  const statusTones: Partial<Record<Confirmation['status'], Tone>> = {
-    pending: 'warning',
-    invoking: 'info',
-    succeeded: 'success',
-    failed: 'danger',
-    outcome_unknown: 'warning',
-  };
   let status = $state(initialConfirmation.status);
   let preview = $state<unknown>(initialConfirmation.preview);
   let previewToken = $state(initialConfirmation.preview_token);
@@ -567,7 +561,7 @@
       <p class="eyebrow">{copy.eyebrow}</p>
       <h3 id={`${uid}-title`}>{copy.title}</h3>
     </div>
-    <StatusBadge tone={statusTones[status] ?? 'neutral'} label={status} />
+    <StatusBadge {...confirmationStatusBadge(status)} />
   </header>
 
   <div class="confirmation-body">

@@ -53,6 +53,11 @@
     padding: 0;
     display: grid;
     gap: var(--space-3);
+    margin-block-start: var(--stack-default);
+  }
+  .doctor-check[data-tone='success'] {
+    background: var(--surface);
+    border-color: var(--border);
   }
   .doctor-check[data-tone='neutral'] {
     background: var(--subtle);

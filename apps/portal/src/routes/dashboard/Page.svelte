@@ -451,7 +451,9 @@
   {#if healthError}<ProblemDetails problem={healthError} />
   {:else if !health}<p role="status">Checking services…</p>
   {:else}
-    <p><a href="#/diagnostics">Run diagnostics</a> for details and fixes.</p>
+    <p class="health-note">
+      <a href="#/diagnostics">Run diagnostics</a> for details and fixes.
+    </p>
     <div class="health-grid">
       {#each [{ name: 'GenAImage', status: health.self, hint: health.hints?.self }, { name: 'ComfyUI', status: health.image_backend, hint: health.hints?.image_backend }, { name: 'LLM', status: health.llm, hint: health.hints?.llm }] as service (service.name)}
         <article class="ui-card" data-tone={healthTone(service.status)}>
@@ -598,6 +600,9 @@
 </section>
 
 <style>
+  .health-note {
+    margin-block-end: var(--stack-tight);
+  }
   .muted {
     color: var(--muted);
   }

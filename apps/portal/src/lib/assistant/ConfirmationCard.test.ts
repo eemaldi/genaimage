@@ -329,7 +329,18 @@ it.each([
   expect(
     screen.queryByText('The backend confirmed the submitted run.'),
   ).toBeNull();
-  expect(screen.getByText(status)).toBeTruthy();
+  expect(
+    screen.getByText(
+      {
+        invoking: 'Running',
+        failed: 'Failed',
+        outcome_unknown: 'Outcome unknown',
+        rejected: 'Rejected',
+        expired: 'Expired',
+      }[status],
+      { selector: '.ui-badge' },
+    ),
+  ).toBeTruthy();
 });
 
 it('disables Open in Generate and explains an oversized URL', () => {
