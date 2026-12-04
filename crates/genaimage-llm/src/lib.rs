@@ -347,9 +347,11 @@ impl LlmProvider for OpenAiCompatibleProvider {
         self.resolve_context_window(model).await
     }
 
+    /// Lists the models with only the capabilities the listing itself flags;
+    /// `reported_capabilities` asks Ollama about one model on demand, so a long
+    /// listing costs one request.
     async fn list_models(&self) -> Result<Vec<LlmModel>> {
-        let listed = self
-            .model_entries()
+        self.model_entries()
             .await?
             .iter()
             .map(|model| {
@@ -358,22 +360,18 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     .and_then(Value::as_str)
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| self.error("model listing contains a model without an ID"))?;
-                Ok((id.to_owned(), listed_capabilities(Some(model))))
+                let listed = listed_capabilities(Some(model));
+                Ok(LlmModel {
+                    id: id.to_owned(),
+                    supports_tools: listed.tools,
+                    supports_vision: listed.vision,
+                })
             })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(stream::iter(listed)
-            .map(|(id, listed)| async move {
-                let shown = self.ollama_capabilities(&id).await.unwrap_or_default();
-                let reported = merged_capabilities(shown, listed);
-                LlmModel {
-                    id,
-                    supports_tools: reported.tools,
-                    supports_vision: reported.vision,
-                }
-            })
-            .buffered(MODEL_DETAIL_CONCURRENCY)
             .collect()
-            .await)
+    }
+
+    async fn model_details(&self, model: &str) -> Result<ReportedCapabilities> {
+        self.ollama_capabilities(model).await
     }
 
     async fn reported_capabilities(&self, model: &str) -> Result<ReportedCapabilities> {
@@ -455,8 +453,6 @@ struct RequestCapabilities<'a> {
     tools: bool,
     images: bool,
 }
-
-const MODEL_DETAIL_CONCURRENCY: usize = 8;
 
 fn explicit_capability(model: &Value, name: &str) -> Option<bool> {
     model

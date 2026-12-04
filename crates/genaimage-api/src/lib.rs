@@ -69,6 +69,8 @@ pub enum HealthStatus {
     Ok,
     Unavailable,
     NotConfigured,
+    /// The service answers, but a capability it needs cannot be determined.
+    Unknown,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

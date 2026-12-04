@@ -211,6 +211,7 @@ struct FakeLlmState {
     requests: Arc<Mutex<Vec<Value>>>,
     chat_requests: Arc<AtomicUsize>,
     models_requests: Arc<AtomicUsize>,
+    show_requests: Arc<Mutex<Vec<String>>>,
     stream_disconnects: Arc<AtomicUsize>,
     request_arrived: Arc<Notify>,
     stream_dropped: Arc<Notify>,
@@ -223,6 +224,7 @@ impl FakeLlmState {
             requests: Arc::new(Mutex::new(Vec::new())),
             chat_requests: Arc::new(AtomicUsize::new(0)),
             models_requests: Arc::new(AtomicUsize::new(0)),
+            show_requests: Arc::default(),
             stream_disconnects: Arc::new(AtomicUsize::new(0)),
             request_arrived: Arc::new(Notify::new()),
             stream_dropped: Arc::new(Notify::new()),
@@ -333,10 +335,15 @@ async fn fake_show(State(state): State<FakeLlmState>, Json(body): Json<Value>) -
         .first()
         .expect("fake LLM script")
         .clone();
-    let listed = body
-        .get("model")
-        .and_then(Value::as_str)
-        .and_then(|model| script.show?.get(model).cloned());
+    let asked = body.get("model").and_then(Value::as_str);
+    if let Some(model) = asked {
+        state
+            .show_requests
+            .lock()
+            .expect("show lock")
+            .push(model.to_owned());
+    }
+    let listed = asked.and_then(|model| script.show?.get(model).cloned());
     match listed {
         Some(capabilities) => Json(json!({ "capabilities": capabilities })).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -407,6 +414,11 @@ impl FakeLlmServer {
     /// Returns clones in request order, including the exact OpenAI wire body.
     pub fn recorded_requests(&self) -> Vec<Value> {
         self.state.requests.lock().expect("request lock").clone()
+    }
+
+    /// The models Ollama's `/api/show` was asked about, in order.
+    pub fn show_requests(&self) -> Vec<String> {
+        self.state.show_requests.lock().expect("show lock").clone()
     }
 
     pub fn chat_request_count(&self) -> usize {

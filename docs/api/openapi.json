@@ -2435,7 +2435,8 @@
         "enum": [
           "ok",
           "unavailable",
-          "not_configured"
+          "not_configured",
+          "unknown"
         ],
         "type": "string"
       },

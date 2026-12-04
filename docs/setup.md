@@ -238,9 +238,9 @@ the documented local default is `http://127.0.0.1:11434/v1`, select exact
 `text_model` and optional `vision_model` IDs, and test the connection. The text
 role must support tools and the vision role must support vision. Capabilities
 come from Ollama's `/api/show`, then from explicit flags in the model listing;
-one that nobody reports is `unknown` (`null` in the API), never assumed. A
+one that nobody reports is `unknown` (`null` in the API), never assumed. Only the configured text and vision models are asked. A
 vision model that lacks vision fails the `llm.vision` check and health; one
-whose vision support is unknown is a warning, and image requests are still
+whose vision support is unknown is a warning (`unknown` in health), and image requests are still
 attempted. A model can be
 overridden in `[llm.capabilities."<model>"]`, but GenAImage never substitutes
 the other role. Ollama truncates a prompt longer than its 4096-token default

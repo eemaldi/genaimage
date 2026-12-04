@@ -23,12 +23,22 @@ export function healthToDisabledReason(
   role: 'vision' | 'text' = 'vision',
 ): string | undefined {
   const status = role === 'text' ? health?.llm_text : health?.llm_vision;
-  if (status?.status === 'ok') return undefined;
+  if (status?.status === 'ok' || status?.status === 'unknown') return undefined;
   const reason = status?.reason?.trim() || health?.llm_reason?.trim();
   const label = role === 'text' ? 'Prompt assistance' : 'Vision review';
   return reason
     ? `${label} is unavailable: ${reason}`
     : `No ${role} model is available for ${role === 'text' ? 'prompt assistance or workflow suggestions' : 'output review'}.`;
+}
+
+/** A role whose capability is unknown may be tried, but the user is told it is unconfirmed. */
+export function healthWarning(
+  health: HealthResponse | null | undefined,
+  role: 'vision' | 'text' = 'vision',
+): string | undefined {
+  const status = role === 'text' ? health?.llm_text : health?.llm_vision;
+  if (status?.status !== 'unknown') return undefined;
+  return status.reason?.trim() || `The ${role} model's capability is unknown.`;
 }
 
 export function outputReviewMediaDisabledReason(

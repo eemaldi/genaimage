@@ -223,11 +223,28 @@ pub fn check_requirements(
     result(status, None, node_classes, models)
 }
 
+/// Further loader inputs whose files a run's model check verifies. They are not
+/// pack folders, so `loader_for` never returns them.
+const MORE_MODEL_LOADERS: &[(&str, &str)] = &[
+    ("LoraLoaderModelOnly", "lora_name"),
+    ("CheckpointLoader", "ckpt_name"),
+    ("ImageOnlyCheckpointLoader", "ckpt_name"),
+    ("unCLIPCheckpointLoader", "ckpt_name"),
+    ("DualCLIPLoader", "clip_name1"),
+    ("DualCLIPLoader", "clip_name2"),
+    ("TripleCLIPLoader", "clip_name1"),
+    ("TripleCLIPLoader", "clip_name2"),
+    ("TripleCLIPLoader", "clip_name3"),
+    ("GLIGENLoader", "gligen_name"),
+    ("HypernetworkLoader", "hypernetwork_name"),
+];
+
 /// Whether `input` of a `class` node names a model file that ComfyUI lists.
 pub(crate) fn is_model_loader(class: &str, input: &str) -> bool {
     FOLDER_LOADERS
         .iter()
         .any(|(_, loader, loader_input)| *loader == class && *loader_input == input)
+        || MORE_MODEL_LOADERS.contains(&(class, input))
 }
 
 fn loader_for(folder: &str) -> Option<(&'static str, &'static str)> {

@@ -43,6 +43,7 @@
     ok: 'OK',
     unavailable: 'Unavailable',
     not_configured: 'Not configured',
+    unknown: 'Unknown',
   };
   const healthTones: Record<Health['self'], Tone> = {
     ok: 'success',
@@ -169,6 +170,7 @@
         ok: 'available again',
         unavailable: 'unavailable',
         not_configured: 'not configured',
+        unknown: 'unknown',
       };
       const label = labels[service.after] ?? service.after;
       queueAnnouncement(

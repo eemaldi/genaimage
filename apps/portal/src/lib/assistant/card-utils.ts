@@ -92,7 +92,14 @@ export type CharacterPin = {
   latestSpecVersion?: string;
 };
 
+export type ModelCheck = {
+  status: 'verified' | 'not_performed' | 'not_applicable' | 'failed';
+  reason?: string;
+  files: { parameter: string; value: string }[];
+};
+
 export type RunPins = {
+  modelCheck?: ModelCheck;
   effective?: EffectiveValue[];
   inherited: InheritedInput[];
   profile?: ProfilePin;
@@ -133,6 +140,31 @@ function asCharacterPin(value: unknown): CharacterPin | undefined {
   };
 }
 
+const MODEL_CHECK_STATUSES = [
+  'verified',
+  'not_performed',
+  'not_applicable',
+  'failed',
+] as const;
+
+function asModelCheck(value: unknown): ModelCheck | undefined {
+  const record = asRecord(value);
+  const status = MODEL_CHECK_STATUSES.find((known) => known === record?.status);
+  if (!record || !status) return;
+  return {
+    status,
+    reason: text(record.reason),
+    files: Array.isArray(record.files)
+      ? record.files.flatMap((row) => {
+          const item = asRecord(row);
+          const parameter = text(item?.parameter);
+          const file = text(item?.value);
+          return parameter && file ? [{ parameter, value: file }] : [];
+        })
+      : [],
+  };
+}
+
 /** Everything a run preview or result pins besides the workflow revision. */
 export function runPins(value: unknown): RunPins {
   const record = asRecord(value);
@@ -168,6 +200,7 @@ export function runPins(value: unknown): RunPins {
       })
     : [];
   return {
+    modelCheck: asModelCheck(record?.model_check),
     effective,
     inherited,
     profile: asProfilePin(record?.checkpoint_profile),

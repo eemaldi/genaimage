@@ -897,8 +897,8 @@ impl Harness {
     pub fn workflow_not_found(&self, id: &str) -> HarnessError {
         let installed = self
             .discover_workflows()
-            .map(|discovery| discovery.indexable_manifest_paths.into_keys().collect())
-            .unwrap_or_default();
+            .ok()
+            .map(|discovery| discovery.indexable_manifest_paths.into_keys().collect());
         HarnessError::WorkflowNotFound {
             id: id.to_owned(),
             installed,
@@ -935,7 +935,6 @@ impl Harness {
     /// the error says so and nothing is submitted.
     async fn validate_against_backend(
         &self,
-        loaded: &LoadedWorkflow,
         files: Vec<crate::model_files::SelectedModelFile>,
         bound: &Value,
     ) -> Result<()> {
@@ -949,9 +948,9 @@ impl Harness {
                 unavailable.join(", ")
             )));
         }
-        let report = crate::model_files::check_model_files(loaded, files, Ok(&available));
+        let report = crate::model_files::check_model_files(files, Ok(&available));
         if let Some(problems) = crate::model_files::refusal(&report) {
-            return Err(HarnessError::Workflow(problems));
+            return Err(HarnessError::ModelFilesMissing(problems));
         }
         Ok(())
     }
@@ -1664,7 +1663,7 @@ impl Harness {
         let files = crate::model_files::selected_model_files(&loaded, &bound.workflow);
         before_deadline(
             deadline,
-            self.validate_against_backend(&loaded, files, &bound.workflow),
+            self.validate_against_backend(files, &bound.workflow),
         )
         .await?;
 

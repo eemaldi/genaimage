@@ -126,7 +126,7 @@ pub(super) async fn resolve_run(harness: &Arc<Harness>, arguments: &RunArguments
     let preset = arguments.preset.as_deref();
     let bound = workflow.bind(preset, &layered.overrides)?;
     let files = crate::model_files::selected_model_files(&workflow, &bound.workflow);
-    let model_check = check_model_files(harness, &workflow, files).await?;
+    let model_check = check_model_files(harness, files).await?;
     let mut parameters = bound.parameters;
     let mut inherited = Vec::new();
     for (name, definition, value) in workflow.inherited_inputs(preset, &layered.overrides)? {
@@ -184,23 +184,13 @@ pub(super) async fn resolve_run(harness: &Arc<Harness>, arguments: &RunArguments
 /// installed choices. A check that could not be made is part of the result.
 pub(super) async fn check_model_files(
     harness: &Arc<Harness>,
-    workflow: &LoadedWorkflow,
     files: Vec<crate::model_files::SelectedModelFile>,
 ) -> Result<crate::model_files::ModelFileCheck> {
-    let report = harness.check_selected_model_files(workflow, files).await;
-    if report.problems.is_empty() {
-        return Ok(report.check);
+    let report = harness.check_selected_model_files(files).await;
+    match crate::model_files::refusal(&report) {
+        Some(problems) => Err(HarnessError::ModelFilesMissing(problems)),
+        None => Ok(report.check),
     }
-    Err(proposal_error(
-        report
-            .problems
-            .into_iter()
-            .map(|problem| crate::assistant::suggest::ProposalIssue {
-                field: format!("parameters.{}", problem.parameter),
-                reason: problem.reason,
-            })
-            .collect(),
-    ))
 }
 
 pub(super) async fn layer(

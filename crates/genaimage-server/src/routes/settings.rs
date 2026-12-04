@@ -217,7 +217,11 @@ async fn probe_llm(
                 OpenAiCompatibleProviderOptions::from_config(config),
             )?;
             let provider: Arc<dyn LlmProvider> = Arc::new(provider);
-            provider.list_models().await?
+            genaimage_core::llm_roles::list_models_with_details(
+                provider.as_ref(),
+                &[config.text_model.as_str(), config.vision_model.as_str()],
+            )
+            .await?
         };
         Ok::<_, genaimage_core::HarnessError>(models)
     };

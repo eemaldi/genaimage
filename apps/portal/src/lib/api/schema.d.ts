@@ -1884,7 +1884,7 @@ export interface components {
             self: components["schemas"]["HealthStatus"];
         };
         /** @enum {string} */
-        HealthStatus: "ok" | "unavailable" | "not_configured";
+        HealthStatus: "ok" | "unavailable" | "not_configured" | "unknown";
         /** @enum {string} */
         ImageBackendHealthReason: "probe_failed" | "timeout";
         InstalledLlmModel: {

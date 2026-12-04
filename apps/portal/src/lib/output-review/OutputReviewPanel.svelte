@@ -6,6 +6,7 @@
   import OutputAnnotationCard from './OutputAnnotationCard.svelte';
   import {
     healthToDisabledReason,
+    healthWarning,
     outputReviewMediaDisabledReason,
     problemToDisabledReason,
     type OutputAnnotation,
@@ -19,6 +20,7 @@
     availability: 'checking' | 'available' | 'unavailable';
     disabledReason?: string;
     settingsHint: boolean;
+    warning?: string;
     availabilityProblem?: Problem;
     reviewing: boolean;
     reviewProblem?: Problem;
@@ -143,6 +145,7 @@
         availability: reason ? 'unavailable' : 'available',
         disabledReason: reason,
         settingsHint: !!reason,
+        warning: healthWarning(health),
         availabilityProblem: undefined,
         reviewProblem:
           reason === undefined && previous.reviewProblem?.status === 503
@@ -288,6 +291,12 @@
         {#if current.availability === 'unavailable'}<Button
             onclick={retryAvailability}>Check availability again</Button
           >{/if}
+      {/if}
+
+      {#if current.warning}
+        <p class="disabled-reason" role="status">
+          Vision support is unconfirmed; review may fail. {current.warning}
+        </p>
       {/if}
 
       {#if current.availabilityProblem}

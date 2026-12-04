@@ -134,6 +134,12 @@ pub trait LlmProvider: Send + Sync {
         Ok(ReportedCapabilities::default())
     }
 
+    /// What the server reports about one model beyond the listing (Ollama's
+    /// `/api/show`), without listing again. The default reports no evidence.
+    async fn model_details(&self, _model: &str) -> Result<ReportedCapabilities> {
+        Ok(ReportedCapabilities::default())
+    }
+
     /// What the provider knows about the context window it will use for `model`.
     async fn context_window(&self, _model: &str) -> Result<ContextWindow> {
         Ok(ContextWindow::Unknown)

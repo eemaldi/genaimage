@@ -774,9 +774,6 @@ fn problem(error: HarnessError) -> Problem {
         HarnessError::WorkflowChanged => {
             return Problem::workflow_changed();
         }
-        HarnessError::WorkflowNotFound { .. } => {
-            return Problem::workflow_not_found(error.to_string());
-        }
         HarnessError::ToolConfirmationNotFound { .. } => (
             StatusCode::NOT_FOUND,
             "Use a confirmation ID returned by this conversation.",

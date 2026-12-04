@@ -319,7 +319,7 @@ impl Harness {
             return self.resume_existing(existing, true).await;
         }
         let (loaded, plan) = self.plan_batch(&request).await?;
-        self.validate_against_backend(&loaded, plan.model_files.clone(), &loaded.workflow)
+        self.validate_against_backend(plan.model_files.clone(), &loaded.workflow)
             .await?;
         let id = format!("batch-{}", Uuid::new_v4());
         // Claim before the batch becomes visible, so restart recovery cannot

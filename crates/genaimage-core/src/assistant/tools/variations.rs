@@ -382,7 +382,7 @@ async fn resolve(
         .await
         .map_err(batch_error)?;
     let model_check =
-        super::generation::check_model_files(harness, &workflow, plan.model_files.clone()).await?;
+        super::generation::check_model_files(harness, plan.model_files.clone()).await?;
     let character = match &arguments.character {
         Some(link) => Some(character_summary(harness, link).await?),
         None => None,
@@ -712,6 +712,8 @@ fn is_state_change(error: &HarnessError) -> bool {
     matches!(
         error,
         HarnessError::WorkflowChanged
+            | HarnessError::WorkflowNotFound { .. }
+            | HarnessError::ModelFilesMissing(_)
             | HarnessError::CheckpointProfileChanged
             | HarnessError::SourceWorkflowChanged { .. }
     )

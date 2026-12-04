@@ -119,6 +119,8 @@ pub enum LlmRoleStatus {
     Ok,
     NotConfigured,
     Unavailable,
+    /// The role's model is served, but a capability it needs is not reported.
+    Unknown,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -293,7 +295,12 @@ impl LlmRoles {
                 .cached_result()
                 .expect("a completed probe has a cache result");
         }
-        let probe = tokio::time::timeout(self.probe_timeout, provider.list_models()).await;
+        let detailed = [self.text_model.as_str(), self.vision_model.as_str()];
+        let probe = tokio::time::timeout(
+            self.probe_timeout,
+            list_models_with_details(provider.as_ref(), &detailed),
+        )
+        .await;
         let result = match probe {
             Ok(Ok(models)) => {
                 *self.cache.write().expect("LLM cache lock") = ProbeCache::Ready {
@@ -413,11 +420,12 @@ impl LlmRoles {
                     .filter_map(|role| role.as_ref())
                     .filter(|role| role.status != LlmRoleStatus::NotConfigured)
                     .collect::<Vec<_>>();
-                let status = if !configured_roles.is_empty()
-                    && configured_roles
-                        .iter()
-                        .all(|role| role.status == LlmRoleStatus::Ok)
-                {
+                let status = if configured_roles
+                    .iter()
+                    .any(|role| role.status == LlmRoleStatus::Ok)
+                    && configured_roles.iter().all(|role| {
+                        matches!(role.status, LlmRoleStatus::Ok | LlmRoleStatus::Unknown)
+                    }) {
                     LlmRoleStatus::Ok
                 } else {
                     LlmRoleStatus::Unavailable
@@ -506,10 +514,11 @@ impl LlmRoles {
                     )
                 }
                 None => {
-                    return self.unavailable_role(
-                        role,
-                        format!("Whether model '{model}' supports vision is unknown: the server does not report it. Declare it under llm.capabilities if the model accepts images."),
-                    )
+                    return LlmRoleHealth {
+                        status: LlmRoleStatus::Unknown,
+                        model: Some(model.to_owned()),
+                        reason: Some(format!("Whether model '{model}' supports vision is unknown: the server does not report it. Declare it under llm.capabilities if the model accepts images.")),
+                    }
                 }
                 Some(true) => {}
             }
@@ -558,6 +567,30 @@ impl LlmRoles {
             reason: Some(reason),
         }
     }
+}
+
+const DETAIL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Lists the models and asks the server for the capabilities of the named ones
+/// only, each under a deadline. Every other model keeps what the listing says,
+/// and a model whose details cannot be fetched stays unknown, never assumed.
+pub async fn list_models_with_details(
+    provider: &dyn LlmProvider,
+    detailed: &[&str],
+) -> Result<Vec<LlmModel>> {
+    let mut models = provider.list_models().await?;
+    for model in &mut models {
+        if model.id.is_empty() || !detailed.contains(&model.id.as_str()) {
+            continue;
+        }
+        if let Ok(Ok(reported)) =
+            tokio::time::timeout(DETAIL_TIMEOUT, provider.model_details(&model.id)).await
+        {
+            model.supports_tools = reported.tools.or(model.supports_tools);
+            model.supports_vision = reported.vision.or(model.supports_vision);
+        }
+    }
+    Ok(models)
 }
 
 const fn role_name(role: LlmRole) -> &'static str {

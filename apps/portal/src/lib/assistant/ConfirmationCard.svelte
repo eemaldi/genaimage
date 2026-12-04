@@ -27,6 +27,7 @@
     runPins,
     sourceLabel,
     toolCopy,
+    type ModelCheck,
     type RunPins,
     confirmationStatusBadge,
   } from './card-utils';
@@ -507,7 +508,29 @@
   }
 </script>
 
+{#snippet modelCheck(check: ModelCheck)}
+  <p class="model-check" class:model-warning={check.status !== 'verified'}>
+    {#if check.status === 'verified'}
+      Model files: verified against ComfyUI
+      {#each check.files as file (file.parameter)}
+        <code>{file.parameter} = {file.value}</code>
+      {/each}
+    {:else if check.status === 'not_performed'}
+      Model files not checked: {check.reason ?? 'ComfyUI could not be asked.'}
+      {#each check.files as file (file.parameter)}
+        <code>{file.parameter} = {file.value}</code>
+      {/each}
+    {:else if check.status === 'not_applicable'}
+      No model file selected through a parameter. Loader nodes written into the
+      graph are not checked.
+    {:else}
+      Model files rejected: {check.reason ?? 'not installed.'}
+    {/if}
+  </p>
+{/snippet}
+
 {#snippet pinList(shown: RunPins, showNone: boolean)}
+  {#if shown.modelCheck}{@render modelCheck(shown.modelCheck)}{/if}
   {#if shown.profile || shown.character || showNone}
     <dl class="pinned">
       {#if shown.profile}
@@ -1163,6 +1186,10 @@
     color: var(--muted);
     font-size: var(--text-small);
     margin-inline-start: var(--space-2);
+  }
+  .model-warning {
+    color: var(--danger);
+    font-weight: var(--weight-strong);
   }
   .unknown {
     color: var(--danger);

@@ -36,9 +36,17 @@ pub enum HarnessError {
     #[error("The workflow changed since you reviewed it.")]
     WorkflowChanged,
     /// No installed workflow has this ID. `installed` is the sorted list of IDs
-    /// that resolve now; the message names them, so a client may show it verbatim.
-    #[error("{}", workflow_not_found_message(id, installed))]
-    WorkflowNotFound { id: String, installed: Vec<String> },
+    /// that resolve now, or `None` when discovery failed and the list could not
+    /// be read. The message holds no secret, so a client may show it verbatim.
+    #[error("{}", workflow_not_found_message(id, installed.as_deref()))]
+    WorkflowNotFound {
+        id: String,
+        installed: Option<Vec<String>>,
+    },
+    /// A model file a run selects is not in ComfyUI's list. The text names every
+    /// parameter and the installed choices, so a client may show it verbatim.
+    #[error("{0}")]
+    ModelFilesMissing(String),
     #[error("The checkpoint profile changed since it was reviewed.")]
     CheckpointProfileChanged,
     /// A changed copy of a run is pinned to the run's own workflow revision.
@@ -197,7 +205,10 @@ fn spec_conflict_message(character_id: &str, based_on: Option<u32>, latest: Opti
 
 const MAX_LISTED_WORKFLOW_IDS: usize = 25;
 
-fn workflow_not_found_message(id: &str, installed: &[String]) -> String {
+fn workflow_not_found_message(id: &str, installed: Option<&[String]>) -> String {
+    let Some(installed) = installed else {
+        return format!("Workflow '{id}' was not found, and the list of installed workflows could not be read. Check the workflow directory diagnostics.");
+    };
     let listed = installed
         .iter()
         .take(MAX_LISTED_WORKFLOW_IDS)
@@ -213,5 +224,34 @@ fn workflow_not_found_message(id: &str, installed: &[String]) -> String {
         (false, more) => format!(
             "Workflow '{id}' was not found. Installed workflow IDs: {listed} and {more} more (list_workflows shows all)."
         ),
+    }
+}
+
+#[cfg(test)]
+mod workflow_not_found_tests {
+    use super::*;
+
+    fn message(installed: Option<Vec<String>>) -> String {
+        HarnessError::WorkflowNotFound {
+            id: "x".into(),
+            installed,
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn lists_ids_and_bounds_the_list() {
+        let many: Vec<String> = (0..30).map(|n| format!("w{n:02}")).collect();
+        let text = message(Some(many));
+        assert!(text.contains("w00") && text.contains("w24") && !text.contains("w25"));
+        assert!(text.contains("and 5 more"));
+        assert!(message(Some(vec!["a".into(), "b".into()])).contains("IDs: a, b."));
+    }
+
+    #[test]
+    fn an_unreadable_list_is_not_reported_as_empty() {
+        assert!(message(None).contains("could not be read"));
+        assert!(!message(None).contains("no workflows are installed"));
+        assert!(message(Some(Vec::new())).contains("no workflows are installed"));
     }
 }

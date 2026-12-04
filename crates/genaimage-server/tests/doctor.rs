@@ -826,9 +826,39 @@ async fn a_model_with_no_reported_capabilities_is_unknown_in_models_health_and_d
         .unwrap();
     assert_eq!((model.supports_tools, model.supports_vision), (None, None));
     let vision = health.llm_vision.unwrap();
-    assert_eq!(vision.status, genaimage_api::HealthStatus::Unavailable);
+    assert_eq!(vision.status, genaimage_api::HealthStatus::Unknown);
+    assert_eq!(health.llm, genaimage_api::HealthStatus::Ok);
+    assert_eq!(
+        health.llm_text.unwrap().status,
+        genaimage_api::HealthStatus::Ok
+    );
     assert!(vision.reason.unwrap().contains("unknown"));
     let check = check(&doctor, "llm.vision");
     assert_eq!(check.status, DoctorStatus::Warning, "{}", check.summary);
     assert!(check.summary.contains("unknown"), "{}", check.summary);
+}
+
+#[tokio::test]
+async fn only_the_configured_models_are_asked_for_their_details() {
+    let listing = json!({"object": "list", "data": [
+        {"id": "assistant"}, {"id": "looker"}, {"id": "other-1"}, {"id": "other-2"}
+    ]});
+    let shown = json!({"assistant": ["completion", "tools"], "looker": ["completion", "vision"],
+        "other-1": ["completion", "vision"], "other-2": ["completion"]});
+    let script = FakeLlmScript::default()
+        .with_models_response(listing)
+        .with_ollama_show(shown);
+    let (llm, url) = llm(script).await;
+    let api = configured(&url, &[("GENAIMAGE_LLM_VISION_MODEL", "looker")]).await;
+    let probe: genaimage_api::SettingsTestResponse = api
+        .post_json(SETTINGS_TEST, &json!({"llm.base_url": url}))
+        .await;
+    let _ = settled_health(&api).await;
+    let mut asked = llm.show_requests();
+    asked.sort();
+    asked.dedup();
+    assert_eq!(asked, ["assistant", "looker"]);
+    let other = probe.llm_models.iter().find(|m| m.id == "other-1").unwrap();
+    assert_eq!((other.supports_tools, other.supports_vision), (None, None));
+    api.shutdown().await;
 }

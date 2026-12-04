@@ -1261,6 +1261,7 @@ fn is_state_conflict(error: &HarnessError) -> bool {
     matches!(
         error,
         HarnessError::WorkflowChanged
+            | HarnessError::WorkflowNotFound { .. }
             | HarnessError::SourceWorkflowChanged { .. }
             | HarnessError::CheckpointProfileChanged
             | HarnessError::CharacterSpecConflict { .. }

@@ -903,3 +903,62 @@ it('shows the attached image again after a reload, from the persisted result', a
   expect(await screen.findByText('knight-pose.png')).toBeTruthy();
   expect(screen.getByRole('img', { name: /knight-pose\.png/ })).toBeTruthy();
 });
+
+const verified = `"model_check":{"status":"verified","reason":null,"files":[{"parameter":"checkpoint","value":"b.safetensors"}]}`;
+const notChecked = `"model_check":{"status":"not_performed","reason":"ComfyUI could not be asked for its model lists.","files":[{"parameter":"checkpoint","value":"b.safetensors"}]}`;
+const noneSelected = `"model_check":{"status":"not_applicable","reason":"No model file is selected through a parameter.","files":[]}`;
+
+function modelCheckRow(container: HTMLElement) {
+  const row = container.querySelector('.model-check');
+  expect(row, 'a model-check row outside the raw preview').toBeTruthy();
+  return row as HTMLElement;
+}
+
+const withModelCheck = (text: string, check: string) =>
+  text.replace('"issues":[]', `${check},"issues":[]`);
+
+it.each([
+  ['submit_run', previewText],
+  ['submit_variations', variationsPreviewText],
+  [
+    'rerun_with_changes',
+    previewText.replace(
+      '"issues":[]',
+      '"source_run":{"run_id":"run-source"},"diff":[],"character_source":"source_run","character_change":null,"carried_image_inputs":[],"issues":[]',
+    ),
+  ],
+])(
+  'shows the model check of a %s card outside the raw preview',
+  (tool, base) => {
+    const shown = (check: string) =>
+      render(ConfirmationCard, {
+        confirmation: confirmation({
+          tool,
+          arguments: { run_id: 'run-source', changes: {}, sweep: { count: 2 } },
+          preview: parseAssistantJson(withModelCheck(base, check)),
+        }),
+        conversationId: 'conversation-1',
+      });
+    let view = shown(verified);
+    let row = modelCheckRow(view.container);
+    expect(row.textContent).toMatch(/Model files: verified/);
+    expect(row.textContent).toContain('checkpoint = b.safetensors');
+    expect(row.classList.contains('model-warning')).toBe(false);
+    cleanup();
+
+    view = shown(notChecked);
+    row = modelCheckRow(view.container);
+    expect(row.textContent).toMatch(
+      /Model files not checked: ComfyUI could not be asked for its model lists\./,
+    );
+    expect(row.classList.contains('model-warning')).toBe(true);
+    cleanup();
+
+    view = shown(noneSelected);
+    row = modelCheckRow(view.container);
+    expect(row.textContent).toMatch(
+      /No model file selected through a parameter/,
+    );
+    expect(row.textContent).toMatch(/not checked/);
+  },
+);

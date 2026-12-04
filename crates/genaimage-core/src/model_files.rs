@@ -15,10 +15,26 @@ use crate::{
 
 const MAX_LISTED_FILES: usize = 20;
 
+const NOT_APPLICABLE: &str = "No model file is selected through a parameter. Loader nodes written into the workflow graph are not checked.";
+const NOT_ASKED: &str = "ComfyUI could not be asked for its model lists.";
+const MODEL_FILE_EXTENSIONS: &[&str] = &[
+    ".safetensors",
+    ".ckpt",
+    ".pt",
+    ".pth",
+    ".bin",
+    ".gguf",
+    ".sft",
+];
+
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct SelectedModelFile {
     pub parameter: String,
     pub value: String,
+    #[serde(skip)]
+    pub class: String,
+    #[serde(skip)]
+    pub input: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -26,7 +42,8 @@ pub struct SelectedModelFile {
 pub enum ModelCheckStatus {
     /// Every selected file is in ComfyUI's list.
     Verified,
-    /// ComfyUI could not confirm the files; nothing is known about them.
+    /// ComfyUI could not confirm the files, or no check covers one of them;
+    /// nothing is known about those files.
     NotPerformed,
     /// A selected file is not in ComfyUI's list.
     Failed,
@@ -53,24 +70,27 @@ pub struct ModelFileReport {
     pub problems: Vec<ModelFileProblem>,
 }
 
-/// The string parameters of `workflow` that name a model file, with the value
-/// each holds in the bound `graph`. Sorted and free of duplicates.
+/// The string parameters of `workflow` that may name a model file, with the
+/// value each holds in the bound `graph`: those on a known loader input, on a
+/// node whose class is a loader, or on an input named `*_name`. Whether an
+/// uncovered one really names a file is decided against ComfyUI's lists.
 pub fn selected_model_files(workflow: &LoadedWorkflow, graph: &Value) -> Vec<SelectedModelFile> {
     workflow
         .manifest
         .parameters
         .iter()
         .filter(|(_, definition)| definition.kind == ParameterKind::String)
-        .filter(|(_, definition)| {
-            graph[&definition.node]["class_type"]
-                .as_str()
-                .is_some_and(|class| is_model_loader(class, &definition.input))
-        })
         .filter_map(|(name, definition)| {
+            let class = graph[&definition.node]["class_type"].as_str()?;
             let value = graph[&definition.node]["inputs"][&definition.input].as_str()?;
-            Some(SelectedModelFile {
+            let candidate = is_model_loader(class, &definition.input)
+                || class.contains("Loader")
+                || definition.input.ends_with("_name");
+            candidate.then(|| SelectedModelFile {
                 parameter: name.clone(),
                 value: value.to_owned(),
+                class: class.to_owned(),
+                input: definition.input.clone(),
             })
         })
         .collect::<BTreeSet<_>>()
@@ -78,85 +98,121 @@ pub fn selected_model_files(workflow: &LoadedWorkflow, graph: &Value) -> Vec<Sel
         .collect()
 }
 
-/// Compares `files` with `object_info`, or with the reason it could not be fetched.
-pub fn check_model_files(
-    workflow: &LoadedWorkflow,
+fn lists_model_files(options: &[String]) -> bool {
+    options.iter().any(|option| {
+        let option = option.to_ascii_lowercase();
+        MODEL_FILE_EXTENSIONS
+            .iter()
+            .any(|extension| option.ends_with(extension))
+    })
+}
+
+fn report(
+    status: ModelCheckStatus,
+    reason: Option<String>,
     files: Vec<SelectedModelFile>,
-    object_info: Result<&Value, &str>,
+    problems: Vec<ModelFileProblem>,
 ) -> ModelFileReport {
-    let not_performed = |reason: String, files| ModelFileReport {
-        check: ModelFileCheck {
-            status: ModelCheckStatus::NotPerformed,
-            reason: Some(reason),
-            files,
-        },
-        problems: Vec::new(),
-    };
-    if files.is_empty() {
-        return ModelFileReport {
-            check: ModelFileCheck {
-                status: ModelCheckStatus::NotApplicable,
-                reason: None,
-                files,
-            },
-            problems: Vec::new(),
-        };
-    }
-    let info = match object_info {
-        Ok(info) if info.as_object().is_some_and(|classes| !classes.is_empty()) => info,
-        Ok(_) => {
-            return not_performed(
-                "ComfyUI /object_info did not list any node classes".to_owned(),
-                files,
-            )
-        }
-        Err(reason) => return not_performed(reason.to_owned(), files),
-    };
-    let mut problems = Vec::new();
-    let mut unlisted = BTreeSet::new();
-    for file in &files {
-        let Some(definition) = workflow.manifest.parameters.get(&file.parameter) else {
-            continue;
-        };
-        let class = workflow.workflow[&definition.node]["class_type"]
-            .as_str()
-            .unwrap_or_default();
-        match loader_options(info, class, &definition.input) {
-            None => {
-                unlisted.insert(format!("{class} {}", definition.input));
-            }
-            Some(installed) if installed.contains(&file.value) => {}
-            Some(installed) => problems.push(ModelFileProblem {
-                parameter: file.parameter.clone(),
-                reason: not_installed_reason(&file.value, &definition.input, &installed),
-            }),
-        }
-    }
-    if !problems.is_empty() {
-        return ModelFileReport {
-            check: ModelFileCheck {
-                status: ModelCheckStatus::Failed,
-                reason: None,
-                files,
-            },
-            problems,
-        };
-    }
-    if !unlisted.is_empty() {
-        let unlisted = unlisted.into_iter().collect::<Vec<_>>().join(", ");
-        return not_performed(
-            format!("ComfyUI does not list the installed files for: {unlisted}"),
-            files,
-        );
-    }
     ModelFileReport {
         check: ModelFileCheck {
-            status: ModelCheckStatus::Verified,
-            reason: None,
+            status,
+            reason,
             files,
         },
         problems,
     }
+}
+
+/// Compares `files` with `object_info`, or with the reason it could not be
+/// fetched. Anything that cannot be confirmed is `NotPerformed`, never passed.
+pub fn check_model_files(
+    files: Vec<SelectedModelFile>,
+    object_info: Result<&Value, &str>,
+) -> ModelFileReport {
+    if files.is_empty() {
+        return report(
+            ModelCheckStatus::NotApplicable,
+            Some(NOT_APPLICABLE.to_owned()),
+            files,
+            Vec::new(),
+        );
+    }
+    let info = match object_info {
+        Ok(info) if info.as_object().is_some_and(|classes| !classes.is_empty()) => info,
+        Ok(_) => {
+            return report(
+                ModelCheckStatus::NotPerformed,
+                Some("ComfyUI /object_info did not list any node classes".to_owned()),
+                files,
+                Vec::new(),
+            )
+        }
+        Err(reason) => {
+            return report(
+                ModelCheckStatus::NotPerformed,
+                Some(reason.to_owned()),
+                files,
+                Vec::new(),
+            )
+        }
+    };
+    let mut relevant = Vec::new();
+    let mut problems = Vec::new();
+    let mut unlisted = BTreeSet::new();
+    let mut uncovered = BTreeSet::new();
+    for file in files {
+        let options = loader_options(info, &file.class, &file.input);
+        if is_model_loader(&file.class, &file.input) {
+            match options {
+                None => {
+                    unlisted.insert(format!("{} {}", file.class, file.input));
+                }
+                Some(installed) if installed.contains(&file.value) => {}
+                Some(installed) => problems.push(ModelFileProblem {
+                    parameter: file.parameter.clone(),
+                    reason: not_installed_reason(&file.value, &file.input, &installed),
+                }),
+            }
+        } else if file.class.contains("Loader") || options.as_deref().is_some_and(lists_model_files)
+        {
+            uncovered.insert(file.class.clone());
+        } else {
+            continue;
+        }
+        relevant.push(file);
+    }
+    if relevant.is_empty() {
+        return report(
+            ModelCheckStatus::NotApplicable,
+            Some(NOT_APPLICABLE.to_owned()),
+            relevant,
+            Vec::new(),
+        );
+    }
+    if !problems.is_empty() {
+        return report(ModelCheckStatus::Failed, None, relevant, problems);
+    }
+    let mut unchecked = Vec::new();
+    if !unlisted.is_empty() {
+        let unlisted = unlisted.into_iter().collect::<Vec<_>>().join(", ");
+        unchecked.push(format!(
+            "ComfyUI does not list the installed files for: {unlisted}"
+        ));
+    }
+    unchecked.extend(
+        uncovered
+            .into_iter()
+            .map(|class| format!("loader class {class} not covered")),
+    );
+    if unchecked.is_empty() {
+        return report(ModelCheckStatus::Verified, None, relevant, problems);
+    }
+    report(
+        ModelCheckStatus::NotPerformed,
+        Some(unchecked.join("; ")),
+        relevant,
+        problems,
+    )
 }
 
 fn not_installed_reason(value: &str, input: &str, installed: &[String]) -> String {
@@ -184,7 +240,7 @@ pub fn refusal(report: &ModelFileReport) -> Option<String> {
         report
             .problems
             .iter()
-            .map(|problem| format!("{}: {}", problem.parameter, problem.reason))
+            .map(|problem| format!("parameters.{}: {}", problem.parameter, problem.reason))
             .collect::<Vec<_>>()
             .join("; ")
     })
@@ -192,15 +248,19 @@ pub fn refusal(report: &ModelFileReport) -> Option<String> {
 
 impl Harness {
     /// Checks `files` against ComfyUI's model lists, fetching them once, bounded.
+    /// The reason for a failed fetch is stable text, so a preview does not
+    /// change between the card and the decision; the detail goes to stderr.
     pub async fn check_selected_model_files(
         &self,
-        workflow: &LoadedWorkflow,
         files: Vec<SelectedModelFile>,
     ) -> ModelFileReport {
         if files.is_empty() {
-            return check_model_files(workflow, files, Err(""));
+            return check_model_files(files, Err(""));
         }
         let info = self.fetch_object_info().await;
-        check_model_files(workflow, files, info.as_ref().map_err(String::as_str))
+        if let Err(detail) = &info {
+            eprintln!("model file check not performed: {detail}");
+        }
+        check_model_files(files, info.as_ref().map_err(|_| NOT_ASKED))
     }
 }

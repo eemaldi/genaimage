@@ -1721,7 +1721,7 @@ fn run_preview(arguments: &Value) -> Value {
         "parameters": arguments["parameters"],
         "effective_values": effective_values,
         "inherited_inputs": [],
-        "model_check": {"status": "not_applicable", "reason": null, "files": []},
+        "model_check": {"status": "not_applicable", "reason": "No model file is selected through a parameter. Loader nodes written into the workflow graph are not checked.", "files": []},
         "issues": []
     })
 }

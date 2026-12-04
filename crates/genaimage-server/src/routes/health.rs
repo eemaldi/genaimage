@@ -61,6 +61,7 @@ fn health_status(status: LlmRoleStatus) -> HealthStatus {
         LlmRoleStatus::Ok => HealthStatus::Ok,
         LlmRoleStatus::NotConfigured => HealthStatus::NotConfigured,
         LlmRoleStatus::Unavailable => HealthStatus::Unavailable,
+        LlmRoleStatus::Unknown => HealthStatus::Unknown,
     }
 }
 

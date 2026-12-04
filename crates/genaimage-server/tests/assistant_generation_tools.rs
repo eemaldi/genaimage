@@ -2763,3 +2763,167 @@ async fn submission_refuses_a_checkpoint_that_vanished_after_review_and_writes_n
     );
     nothing_was_submitted(&api);
 }
+
+fn add_loader(api: &ApiHarness, class: &str, input: &str, parameter: &str, installed: &[&str]) {
+    let dir = pack_dir(api);
+    let graph_path = dir.join("workflow.api.json");
+    let mut graph: Value = serde_json::from_str(&fs::read_to_string(&graph_path).unwrap()).unwrap();
+    graph[parameter] = json!({"class_type": class, "inputs": {input: installed[0]}});
+    fs::write(&graph_path, graph.to_string()).unwrap();
+    let manifest_path = dir.join("wf.genaimage.json");
+    let mut manifest: Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest["parameters"][parameter] =
+        json!({"node": parameter, "input": input, "kind": "string", "default": installed[0]});
+    fs::write(&manifest_path, manifest.to_string()).unwrap();
+    api.fake
+        .object_info_override
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()[class] = json!({"input": {"required": {input: [installed, {}]}}});
+}
+
+#[tokio::test]
+async fn a_lora_only_loader_is_checked_and_an_uncovered_loader_is_not_performed() {
+    let (api, _llm) = start().await;
+    add_loader(
+        &api,
+        "LoraLoaderModelOnly",
+        "lora_name",
+        "lora",
+        &["style.safetensors"],
+    );
+    let mut arguments = run_arguments(&api);
+    arguments["parameters"]["lora"] = json!("ghost.safetensors");
+    let error = invoke(&api, "propose_run", &arguments, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("parameters.lora: 'ghost.safetensors' is not an installed lora_name file")
+            && error.contains("Installed choices: style.safetensors."),
+        "{error}"
+    );
+    arguments["parameters"]["lora"] = json!("style.safetensors");
+    let proposed = invoke(&api, "propose_run", &arguments, None).await.unwrap();
+    assert_eq!(proposed["model_check"]["status"], "verified");
+
+    add_loader(
+        &api,
+        "FancyModelLoader",
+        "weights_name",
+        "weights",
+        &["w.safetensors"],
+    );
+    let proposed = invoke(&api, "propose_run", &run_arguments(&api), None)
+        .await
+        .unwrap();
+    let check = &proposed["model_check"];
+    assert_eq!(check["status"], "not_performed", "{check}");
+    assert!(check["reason"]
+        .as_str()
+        .unwrap()
+        .contains("loader class FancyModelLoader not covered"));
+}
+
+#[tokio::test]
+async fn the_not_performed_reason_is_stable_text_without_transport_detail() {
+    let (api, _llm) = start().await;
+    api.fake
+        .object_info_unavailable
+        .store(true, Ordering::SeqCst);
+    let first = invoke(&api, "propose_run", &run_arguments(&api), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        first["model_check"]["reason"],
+        "ComfyUI could not be asked for its model lists."
+    );
+}
+
+#[tokio::test]
+async fn a_batch_recorded_under_a_confirmation_replays_after_its_checkpoint_vanished() {
+    let (api, _llm) = start().await;
+    let arguments = variation_arguments(&api, json!({"count": 2}));
+    let first = invoke(&api, "submit_variations", &arguments, Some("variations"))
+        .await
+        .unwrap();
+    *api.fake.object_info_override.lock().unwrap() = Some(json!({
+        "KSampler": {},
+        "SaveImage": {},
+        "CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["other.safetensors"], {}]}}}
+    }));
+    let replay = invoke(&api, "submit_variations", &arguments, Some("variations"))
+        .await
+        .unwrap();
+    assert_eq!(replay["batch_id"], first["batch_id"]);
+    assert_eq!(replay["replayed"], true);
+}
+
+#[tokio::test]
+async fn a_workflow_deleted_between_the_card_and_the_decision_is_a_conflict_with_a_replacement() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let paused = pause_tool(&llm, &client, "submit_run", run_arguments(&api)).await;
+    fs::remove_dir_all(pack_dir(&api)).unwrap();
+    let error = client
+        .decide_assistant_confirmation(
+            &paused.conversation,
+            &paused.confirmation_id,
+            &confirm(&paused),
+        )
+        .await
+        .err()
+        .expect("the decision is refused");
+    let problem = problem(error);
+    assert_eq!(problem.status, 409, "{problem:?}");
+    assert!(
+        problem.detail.contains("was not found"),
+        "{}",
+        problem.detail
+    );
+    nothing_was_submitted(&api);
+}
+
+#[tokio::test]
+async fn the_runs_api_refuses_a_missing_checkpoint_and_an_unknown_workflow_with_problems() {
+    let (api, _llm) = start().await;
+    let post = |key: &'static str, body: Value| {
+        api.request(Method::POST, "/api/v1/runs")
+            .header("Idempotency-Key", key)
+            .json(&body)
+            .send()
+    };
+    let revision = workflow_revision(&api, "gen-flow");
+    let missing = post(
+        "missing",
+        json!({"workflow": "gen-flow", "workflow_revision": revision,
+               "parameters": {"checkpoint": "vae-faster_2.ckpt"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let problem: Value = missing.json().await.unwrap();
+    let detail = problem["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("'vae-faster_2.ckpt'")
+            && detail.contains("Installed choices: b.safetensors."),
+        "{problem}"
+    );
+
+    let unknown = post(
+        "unknown",
+        json!({"workflow": "painterly-concept-art", "workflow_revision": revision, "parameters": {}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let problem: Value = unknown.json().await.unwrap();
+    assert_eq!(problem["type"], "urn:genaimage:problem:workflow-not-found");
+    assert!(problem["detail"]
+        .as_str()
+        .unwrap()
+        .contains("Installed workflow IDs: gen-flow"));
+    nothing_was_submitted(&api);
+}

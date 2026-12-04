@@ -1690,14 +1690,28 @@ user-supplied values are valid.
 ## Not-found workflows and model files
 
 `load_api_workflow` returns `HarnessError::WorkflowNotFound { id, installed }`
-for an unknown ID even when a revision is pinned; `WorkflowChanged` means a
-known workflow has another revision. Run proposals, previews, submissions and
-batches check the model files a run selects (`CheckpointLoaderSimple`,
-`LoraLoader`, `VAELoader` and the other loaders in `pack_requirements`) with
-`model_files::check_model_files` against ComfyUI's `/object_info`. A file
-ComfyUI does not list is a validation error naming the installed choices.
-Proposals and previews carry `model_check` with status `verified`,
-`not_applicable` or `not_performed`; when ComfyUI cannot be asked the status is
-`not_performed` with its reason, and the preview is still shown. Submission
-needs ComfyUI anyway and fails with its error, so nothing unchecked is sent.
+for an unknown ID even when a revision is pinned; `installed` is `None` when
+discovery failed, and the message then says the list could not be read.
+`WorkflowChanged` means a known workflow has another revision.
 
+Run proposals, previews, submission and batches check the model files a run
+selects through a string parameter with `model_files::check_model_files`
+against ComfyUI's `/object_info`. The loaders covered are those of
+`pack_requirements` (`FOLDER_LOADERS` and `MORE_MODEL_LOADERS`). A file
+ComfyUI does not list is `HarnessError::ModelFilesMissing`, naming the
+installed choices. Loader nodes written into the workflow graph and not
+exposed as parameters are not checked. A parameter on a loader class the table
+does not cover, or on an input that `/object_info` lists as model files, gives
+`not_performed` with "loader class X not covered", never `not_applicable`.
+
+Proposals and previews carry `model_check`: `verified`, `not_performed` (with a
+stable reason) or `not_applicable`. When ComfyUI cannot be asked the preview is
+still shown as `not_performed`; submission needs ComfyUI anyway and fails with
+its error, so nothing unchecked is sent. A batch or run already recorded under
+a confirmation is replayed even if a model file has vanished since.
+
+Capabilities: `list_models` reports only what the listing flags; the probe asks
+the server (Ollama `/api/show`) about the configured text and vision models
+only, each under a deadline, and every other model stays unknown. A vision
+model whose support is unknown is `HealthStatus::unknown`; the aggregate LLM
+health stays `ok` while the text role is `ok`.
