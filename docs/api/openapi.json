@@ -1293,6 +1293,28 @@
         "format": "binary",
         "type": "string"
       },
+      "BuildInfo": {
+        "description": "Build identity; each field is the literal `unknown` when it was not available at build time.",
+        "properties": {
+          "commit": {
+            "description": "Full git commit hash, or `unknown`.",
+            "type": "string"
+          },
+          "commit_date": {
+            "description": "UTC `SOURCE_DATE_EPOCH`, else the git commit time when the commit came from git, or `unknown`; never a wall-clock build time.",
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "commit",
+          "commit_date"
+        ],
+        "type": "object"
+      },
       "CharacterDecision": {
         "description": "`cleared` undoes the previous decision.",
         "enum": [
@@ -1858,7 +1880,7 @@
             ]
           },
           "id": {
-            "description": "Stable identifier, one of `server`, `config`, `comfyui.reachable`,\n`comfyui.version`, `comfyui.object_info`, `workflows.nodes`,\n`packs.requirements`, `llm.reachable`, `llm.text`, `llm.vision`, `llm.context`, `gpu`,\n`disk`, `ports`, `event_sinks` and `assistant_prompts`.",
+            "description": "Stable identifier, one of `server`, `config`, `comfyui.reachable`,\n`comfyui.version`, `comfyui.object_info`, `workflows.nodes`,\n`packs.requirements`, `llm.reachable`, `llm.text`, `llm.vision`, `llm.context`, `gpu`,\n`disk`, `ports`, `event_sinks`, `assistant_prompts` and `build`.",
             "type": "string"
           },
           "items": {
@@ -2367,6 +2389,17 @@
       },
       "HealthResponse": {
         "properties": {
+          "build": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BuildInfo",
+                "description": "The running build; absent on older servers."
+              }
+            ]
+          },
           "hints": {
             "oneOf": [
               {

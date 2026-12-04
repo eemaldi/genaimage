@@ -21,6 +21,7 @@ pub use events::*;
 mod models;
 pub use models::*;
 
+pub mod build_info;
 mod settings;
 pub use settings::*;
 
@@ -53,6 +54,19 @@ pub struct HealthResponse {
     /// Recovery guidance for services; absent on older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hints: Option<HealthHints>,
+    /// The running build; absent on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<BuildInfo>,
+}
+
+/// Build identity; each field is the literal `unknown` when it was not available at build time.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct BuildInfo {
+    pub version: String,
+    /// Full git commit hash, or `unknown`.
+    pub commit: String,
+    /// UTC `SOURCE_DATE_EPOCH`, else the git commit time when the commit came from git, or `unknown`; never a wall-clock build time.
+    pub commit_date: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]

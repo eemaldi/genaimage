@@ -1,6 +1,7 @@
 pub mod artifacts;
 pub mod assistant;
 pub mod batch;
+pub mod build_info;
 pub mod characters;
 pub mod checkpoint_profiles;
 pub mod config;

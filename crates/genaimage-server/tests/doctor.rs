@@ -714,6 +714,18 @@ async fn unloadable_workflows_are_counted_never_silently_dropped() {
 }
 
 #[tokio::test]
+async fn the_build_check_is_informational_and_matches_health() {
+    let api = ApiHarness::start().await;
+    let report = report(&api).await;
+    let build = check(&report, "build");
+    assert_eq!(build.status, DoctorStatus::Ok);
+    assert!(build.fix.is_none());
+    assert!(build.summary.contains(genaimage_core::build_info::COMMIT));
+    assert!(build.summary.contains(genaimage_core::build_info::VERSION));
+    api.shutdown().await;
+}
+
+#[tokio::test]
 async fn event_sink_failures_surface_in_the_endpoint_report() {
     let api = ApiHarness::start().await;
     assert_eq!(

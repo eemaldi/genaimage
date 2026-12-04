@@ -10,8 +10,12 @@ ComfyUI image decision.
 
 ```sh
 cp .env.example .env    # edit it: accelerator, group IDs, models
-docker compose up -d
+scripts/compose-up.sh
 ```
+
+`scripts/compose-up.sh` runs `docker compose up -d --build --wait` and records the
+git commit in the image (see [Updating](#updating)). Plain `docker compose up -d`
+also works, but the build then reports its commit as `unknown`.
 
 `.env.example` selects the CPU stack by default. For a GPU, uncomment the
 matching `COMPOSE_FILE` line in `.env` (see [Accelerators](#accelerators)).
@@ -166,8 +170,32 @@ docker compose logs -f comfyui
 docker compose stop                # stop, keep data
 docker compose down                # remove containers, keep volumes
 docker compose down --volumes      # also delete models, outputs and run data
-git pull && docker compose up -d --build   # update
 ```
+
+## Updating
+
+```sh
+git pull
+scripts/compose-up.sh
+```
+
+The image is built from your checkout, so it only changes when you pull and
+rebuild. The script passes the checked-out commit (`git rev-parse HEAD`) and its
+commit time as the `GENAIMAGE_BUILD_COMMIT` and `SOURCE_DATE_EPOCH` build
+arguments, plus any extra arguments to `docker compose up`. `.git` is not part
+of the build context, so a plain `docker compose up -d --build` reports the
+commit as `unknown`; it is never guessed. You can also set the two variables
+yourself. The commit date is `SOURCE_DATE_EPOCH` when set, otherwise the commit
+time when the commit came from git, otherwise `unknown`. It is the date of the
+commit, not of the build.
+
+The commit is that of the checkout. Local uncommitted edits are not reflected in
+the commit shown.
+
+The running version, commit and commit date appear in the portal footer and
+Settings, in `GET /api/v1/health` (`build`), in the `build` doctor check and in
+`genaimage --version`. Compare the commit with `git rev-parse HEAD` to see
+whether the container is current. Volumes survive an update.
 
 Volumes persist across `down` and updates. `down --volumes` deletes everything,
 including downloaded models and run records.

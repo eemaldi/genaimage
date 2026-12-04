@@ -1566,6 +1566,14 @@ export interface components {
         };
         /** Format: binary */
         BinaryData: string;
+        /** @description Build identity; each field is the literal `unknown` when it was not available at build time. */
+        BuildInfo: {
+            /** @description Full git commit hash, or `unknown`. */
+            commit: string;
+            /** @description UTC `SOURCE_DATE_EPOCH`, else the git commit time when the commit came from git, or `unknown`; never a wall-clock build time. */
+            commit_date: string;
+            version: string;
+        };
         /**
          * @description `cleared` undoes the previous decision.
          * @enum {string}
@@ -1749,7 +1757,7 @@ export interface components {
              * @description Stable identifier, one of `server`, `config`, `comfyui.reachable`,
              *     `comfyui.version`, `comfyui.object_info`, `workflows.nodes`,
              *     `packs.requirements`, `llm.reachable`, `llm.text`, `llm.vision`, `llm.context`, `gpu`,
-             *     `disk`, `ports`, `event_sinks` and `assistant_prompts`.
+             *     `disk`, `ports`, `event_sinks`, `assistant_prompts` and `build`.
              */
             id: string;
             /** @description Bounded detail lines, such as missing node classes per workflow. */
@@ -1874,6 +1882,7 @@ export interface components {
             self: string;
         };
         HealthResponse: {
+            build?: null | components["schemas"]["BuildInfo"];
             hints?: null | components["schemas"]["HealthHints"];
             image_backend: components["schemas"]["HealthStatus"];
             image_backend_reason?: null | components["schemas"]["ImageBackendHealthReason"];

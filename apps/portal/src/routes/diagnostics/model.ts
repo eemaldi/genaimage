@@ -21,6 +21,7 @@ export const DOCTOR_CHECK_IDS = [
   'ports',
   'event_sinks',
   'assistant_prompts',
+  'build',
 ] as const;
 
 export type ReportValidation = {
@@ -73,6 +74,7 @@ const labels: Record<string, string> = {
   ports: 'Ports',
   event_sinks: 'Event sinks',
   assistant_prompts: 'Assistant prompts',
+  build: 'Build',
 };
 
 export function checkLabel(id: string): string {

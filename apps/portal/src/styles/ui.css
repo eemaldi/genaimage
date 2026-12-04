@@ -475,3 +475,12 @@ kbd {
   margin: 0;
   padding-inline-start: var(--space-5);
 }
+
+.app-footer {
+  padding: 1rem;
+}
+
+.app-footer .build-info,
+.build-info {
+  margin: 0;
+}

@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use axum::{extract::State, Json};
 use genaimage_api::{
-    HealthHints, HealthResponse, HealthStatus, ImageBackendHealthReason,
+    BuildInfo, HealthHints, HealthResponse, HealthStatus, ImageBackendHealthReason,
     LlmRoleHealth as ApiLlmRoleHealth,
 };
-use genaimage_core::{LlmRoleHealth, LlmRoleStatus};
+use genaimage_core::{build_info, LlmRoleHealth, LlmRoleStatus};
 use tokio::time::timeout;
 
 use crate::AppState;
@@ -48,6 +48,11 @@ pub(super) async fn health(State(state): State<AppState>) -> Json<HealthResponse
         llm_reason: llm_snapshot.reason,
         llm_text: llm_snapshot.text.map(role_health),
         llm_vision: llm_snapshot.vision.map(role_health),
+        build: Some(BuildInfo {
+            version: build_info::VERSION.into(),
+            commit: build_info::COMMIT.into(),
+            commit_date: build_info::COMMIT_DATE.into(),
+        }),
         hints: Some(HealthHints {
             server: "Start the local GenAImage server and check its configuration.".into(),
             image_backend: "Start ComfyUI and check `comfyui.base_url` in Settings or configuration; restart GenAImage after changing the endpoint.".into(),

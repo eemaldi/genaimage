@@ -42,9 +42,10 @@ pub const DISK: &str = "disk";
 pub const PORTS: &str = "ports";
 pub const EVENT_SINKS: &str = "event_sinks";
 pub const ASSISTANT_PROMPTS: &str = "assistant_prompts";
+pub const BUILD: &str = "build";
 
 /// Every check id, in report order. A report always contains each id once.
-pub const CHECK_IDS: [&str; 16] = [
+pub const CHECK_IDS: [&str; 17] = [
     SERVER,
     CONFIG,
     COMFYUI_REACHABLE,
@@ -61,6 +62,7 @@ pub const CHECK_IDS: [&str; 16] = [
     PORTS,
     EVENT_SINKS,
     ASSISTANT_PROMPTS,
+    BUILD,
 ];
 
 const MAX_ITEMS: usize = 20;
@@ -226,8 +228,21 @@ pub async fn run(
             ports,
             sinks_check(config, &harness.events().sink_statuses().snapshots()),
             prompts,
+            build_check(),
         ],
     }
+}
+
+fn build_check() -> DoctorCheck {
+    DoctorCheck::ok(
+        BUILD,
+        format!(
+            "GenAImage {} (commit {}, commit date {}).",
+            crate::build_info::VERSION,
+            crate::build_info::COMMIT,
+            crate::build_info::COMMIT_DATE
+        ),
+    )
 }
 
 fn cap_items(mut items: Vec<String>) -> Vec<String> {

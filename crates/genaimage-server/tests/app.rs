@@ -41,6 +41,23 @@ fn health_response_decodes_without_hints_from_older_servers() {
     }))
     .unwrap();
     assert!(health.hints.is_none());
+    assert!(health.build.is_none());
+}
+
+#[test]
+fn every_crate_embeds_the_same_build() {
+    assert_eq!(
+        genaimage_api::build_info::COMMIT,
+        genaimage_core::build_info::COMMIT
+    );
+    assert_eq!(
+        genaimage_api::build_info::COMMIT_DATE,
+        genaimage_core::build_info::COMMIT_DATE
+    );
+    assert_eq!(
+        genaimage_api::build_info::LONG_VERSION,
+        genaimage_core::build_info::LONG_VERSION
+    );
 }
 
 #[tokio::test]
@@ -61,6 +78,10 @@ async fn health_reports_a_reachable_fake_and_emits_an_event() {
     assert_eq!(health.image_backend, HealthStatus::Ok);
     assert_eq!(health.llm, HealthStatus::NotConfigured);
     assert_eq!(health.image_backend_reason, None);
+    let build = health.build.clone().unwrap();
+    assert_eq!(build.version, genaimage_core::build_info::VERSION);
+    assert_eq!(build.commit, genaimage_core::build_info::COMMIT);
+    assert_eq!(build.commit_date, genaimage_core::build_info::COMMIT_DATE);
     let hints = health.hints.unwrap();
     assert!(hints.server.contains("GenAImage"));
     assert!(hints.image_backend.contains("comfyui.base_url"));
