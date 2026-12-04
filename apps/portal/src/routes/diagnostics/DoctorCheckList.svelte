@@ -1,4 +1,5 @@
 <script lang="ts">
+  import StatusBadge from '../../lib/ui/StatusBadge.svelte';
   import {
     checkLabel,
     describeCheckStatus,
@@ -18,12 +19,14 @@
 <ul class="doctor-checks">
   {#each checks as check, position (position)}
     {@const info = describeCheckStatus(check.status)}
-    <li class="doctor-check {info.tone}" data-check={check.id}>
+    <li
+      class="doctor-check ui-card"
+      data-tone={info.tone}
+      data-check={check.id}
+    >
       <h3>
         {checkLabel(check.id)}
-        <span class="badge"
-          ><span aria-hidden="true">{info.icon}</span> {info.label}</span
-        >
+        <StatusBadge tone={info.tone} label={info.label} icon={info.icon} />
       </h3>
       <p>{@render inline(check.summary)}</p>
       {#if check.items.length}
@@ -51,19 +54,8 @@
     display: grid;
     gap: var(--space-3);
   }
-  .doctor-check {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-inline-start-width: 4px;
-    border-radius: var(--radius-control);
-    padding: var(--space-3) var(--space-4);
-  }
-  .doctor-check.error {
-    border-color: var(--danger);
-    background: var(--danger-surface);
-  }
-  .doctor-check.warning {
-    border-style: dashed;
+  .doctor-check[data-tone='neutral'] {
+    background: var(--subtle);
   }
   .doctor-check h3 {
     display: flex;
@@ -78,12 +70,5 @@
   }
   .fix {
     font-weight: 600;
-  }
-  .badge {
-    padding: 0.125rem 0.5rem;
-    background: var(--subtle);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    font-size: var(--text-small);
   }
 </style>

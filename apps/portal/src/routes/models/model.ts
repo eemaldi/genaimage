@@ -47,16 +47,16 @@ export function validateModelName(raw: string): string | undefined {
 }
 
 export const roleStates = {
-  present: { label: 'Present', icon: '✓' },
-  missing: { label: 'Missing', icon: '✕' },
-  not_configured: { label: 'Not configured', icon: '–' },
+  present: { label: 'Present', tone: 'success' },
+  missing: { label: 'Missing', tone: 'danger' },
+  not_configured: { label: 'Not configured', tone: 'neutral' },
 } as const;
 
 export const pullStates = {
-  running: { label: 'Running', icon: '…' },
-  succeeded: { label: 'Installed', icon: '✓' },
-  failed: { label: 'Failed', icon: '✕' },
-  cancelled: { label: 'Cancelled', icon: '–' },
+  running: { label: 'Running', tone: 'info' },
+  succeeded: { label: 'Installed', tone: 'success' },
+  failed: { label: 'Failed', tone: 'danger' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
 } as const;
 
 /** Splits a step into prose and a trailing `docker …` command. */

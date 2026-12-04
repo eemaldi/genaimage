@@ -7,7 +7,7 @@
     type Problem,
   } from '../../lib/ui/ProblemDetails.svelte';
   import { keepFocusAcross } from '../../lib/ui/focus';
-  import StatusBadge from '../jobs/StatusBadge.svelte';
+  import StatusBadge from '../../lib/ui/RunStatusBadge.svelte';
   import BatchOutputs from './BatchOutputs.svelte';
   import {
     canResume,

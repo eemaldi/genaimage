@@ -18,6 +18,7 @@
   import Dialog from '../ui/Dialog.svelte';
   import { keepFocusAcross } from '../ui/focus';
   import Input from '../ui/Input.svelte';
+  import StatusBadge from '../ui/StatusBadge.svelte';
   import ProblemDetails, { type Problem } from '../ui/ProblemDetails.svelte';
   import { pushToast } from '../ui/toasts';
   import {
@@ -377,7 +378,7 @@
           {selected.title}
         </h3>
         <p class="meta">
-          <span class="badge">{scopeLabel(selected)}</span>
+          <StatusBadge tone="neutral" label={scopeLabel(selected)} />
           <code>{selected.ref}</code>
         </p>
         {#if selected.description}<p>{selected.description}</p>{/if}
@@ -520,7 +521,10 @@
                   <li>
                     <h4>{template.title}</h4>
                     <p class="meta">
-                      <span class="badge">{scopeLabel(template)}</span>
+                      <StatusBadge
+                        tone="neutral"
+                        label={scopeLabel(template)}
+                      />
                       <code>{template.ref}</code>
                     </p>
                     {#if template.description}<p>{template.description}</p>{/if}
@@ -582,12 +586,6 @@
     gap: var(--space-2);
     align-items: center;
     margin: 0;
-  }
-  .badge {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-panel);
-    padding: 0 0.4rem;
-    font-size: var(--text-small);
   }
   .raw,
   .rendered {

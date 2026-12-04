@@ -11,6 +11,9 @@
   import type { ConnectionStatus, EventType } from '../../lib/api/events';
   import type { components } from '../../lib/api/schema';
   import Button from '../../lib/ui/Button.svelte';
+  import EmptyState from '../../lib/ui/EmptyState.svelte';
+  import StatusBadge, { type Tone } from '../../lib/ui/StatusBadge.svelte';
+  import { describeStatus } from '../jobs/run-model';
   import ProblemDetails from '../../lib/ui/ProblemDetails.svelte';
   import type { Problem } from '../../lib/ui/ProblemDetails.svelte';
   import type { RouteProps } from '../../router';
@@ -41,6 +44,13 @@
     unavailable: 'Unavailable',
     not_configured: 'Not configured',
   };
+  const healthTones: Record<Health['self'], Tone> = {
+    ok: 'success',
+    unavailable: 'danger',
+    not_configured: 'neutral',
+  };
+  const healthTone = (status: Health['self']): Tone =>
+    healthTones[status] ?? 'warning';
   let health = $state<Health | null>(null);
   let runs = $state<Run[] | null>(null);
   let outputs = $state<Output[] | null>(null);
@@ -422,7 +432,7 @@
 </script>
 
 <h1>Dashboard</h1>
-<p class="intro">Service health and recent activity at a glance.</p>
+<p class="page-intro">Service health and recent activity at a glance.</p>
 <p class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
   {announcement}
 </p>
@@ -433,7 +443,7 @@
     date.{/if}
 </p>
 
-<section aria-labelledby="health-heading">
+<section class="page-section" aria-labelledby="health-heading">
   <div class="section-heading">
     <h2 id="health-heading">Service health</h2>
     <Button onclick={() => void loadHealth()}>Refresh health</Button>
@@ -444,10 +454,13 @@
     <p><a href="#/diagnostics">Run diagnostics</a> for details and fixes.</p>
     <div class="health-grid">
       {#each [{ name: 'GenAImage', status: health.self, hint: health.hints?.self }, { name: 'ComfyUI', status: health.image_backend, hint: health.hints?.image_backend }, { name: 'LLM', status: health.llm, hint: health.hints?.llm }] as service (service.name)}
-        <article class="card">
+        <article class="ui-card" data-tone={healthTone(service.status)}>
           <h3>{service.name}</h3>
-          <p class="health-status">
-            {healthLabels[service.status] ?? service.status}
+          <p>
+            <StatusBadge
+              tone={healthTone(service.status)}
+              label={healthLabels[service.status] ?? service.status}
+            />
           </p>
           {#if service.status !== 'ok' && service.hint}<p>
               {service.hint}
@@ -479,7 +492,7 @@
   {/if}
 </section>
 
-<section aria-labelledby="runs-heading">
+<section class="page-section" aria-labelledby="runs-heading">
   <div class="section-heading">
     <h2 id="runs-heading">Queue and recent runs</h2>
     <a href="#/jobs">View jobs</a>
@@ -488,9 +501,13 @@
       onclick={() => void loadRuns()}>Retry runs</Button
     >
   {:else if !runs}<p role="status">Loading runs…</p>
-  {:else if !runs.length}<p>
-      No runs yet. <a href="#/generate">Go to Generate</a> to get started.
-    </p>
+  {:else if !runs.length}
+    <EmptyState
+      title="No runs yet"
+      action={{ label: 'Generate your first image', href: '#/generate' }}
+    >
+      <p>Start a generation and its progress appears here.</p>
+    </EmptyState>
   {:else}
     <p class="muted">
       Counts cover the latest {runLimit} recorded runs{runsTruncated
@@ -498,7 +515,7 @@
         : ''}.
     </p>
     <dl class="counts">
-      {#each counts as item (item.value)}<div>
+      {#each counts as item (item.value)}<div class="ui-card sunken">
           <dt>{item.label}</dt>
           <dd>{item.count}{runsTruncated ? '+' : ''}</dd>
         </div>{/each}
@@ -519,13 +536,17 @@
             >
             <p class="muted">Run {run.id}</p>
           </div>
-          <strong>{statusLabel(run.status)}</strong>
+          <StatusBadge
+            tone={describeStatus(run.status).tone}
+            label={statusLabel(run.status)}
+            icon={describeStatus(run.status).icon}
+          />
         </li>{/each}
     </ul>
   {/if}
 </section>
 
-<section aria-labelledby="outputs-heading">
+<section class="page-section" aria-labelledby="outputs-heading">
   <div class="section-heading">
     <h2 id="outputs-heading">Recent outputs</h2>
     <a href="#/gallery">View gallery</a>
@@ -534,7 +555,13 @@
       onclick={() => void loadOutputs()}>Retry outputs</Button
     >
   {:else if !outputs}<p role="status">Loading outputs…</p>
-  {:else if !outputs.length}<p>No outputs yet.</p>
+  {:else if !outputs.length}
+    <EmptyState
+      title="No outputs yet"
+      action={{ label: 'Start generating', href: '#/generate' }}
+    >
+      <p>Finished images appear here once a run completes.</p>
+    </EmptyState>
   {:else}<ul class="outputs">
       {#each outputs as output (output.id)}<li>
           <!-- Gallery #47 will select this output from the query parameter. -->
@@ -562,7 +589,7 @@
     </ul>{/if}
 </section>
 
-<section aria-labelledby="quick-heading">
+<section class="page-section" aria-labelledby="quick-heading">
   <h2 id="quick-heading">Quick links</h2>
   <p>
     <a class="quick-link" href="#/generate">Go to Generate</a>
@@ -571,7 +598,6 @@
 </section>
 
 <style>
-  .intro,
   .muted {
     color: var(--muted);
   }
@@ -580,9 +606,6 @@
     padding: var(--space-3);
     background: var(--subtle);
     border-radius: var(--radius-control);
-  }
-  section {
-    margin-block-start: var(--space-6);
   }
   .section-heading {
     display: flex;
@@ -599,17 +622,11 @@
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
     gap: var(--space-3);
   }
-  .card,
-  .counts div {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    padding: var(--space-3);
-  }
   h3 {
     margin: 0 0 var(--space-2);
   }
-  .health-status {
-    font-weight: var(--weight-strong);
+  .ui-card h3 {
+    margin: 0;
   }
   .counts {
     margin-block: var(--space-3);

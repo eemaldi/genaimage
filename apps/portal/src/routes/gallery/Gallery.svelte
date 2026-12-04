@@ -8,6 +8,7 @@
   import { api } from '../../lib/api/client';
   import { events } from '../../lib/api/events';
   import { navigateHash } from '../../navigation';
+  import EmptyState from '../../lib/ui/EmptyState.svelte';
   import Button from '../../lib/ui/Button.svelte';
   import Field from '../../lib/ui/Field.svelte';
   import ProblemDetails from '../../lib/ui/ProblemDetails.svelte';
@@ -387,10 +388,12 @@
       canLoad={!!cursor && !busy && !problem}
     />{/key}
 {:else if !busy && !problem}
-  <p>
-    No saved outputs match these filters. An output appears here once ComfyUI
-    has confirmed its run.
-  </p>
+  <EmptyState
+    title="No saved outputs match these filters"
+    action={{ label: 'Go to Generate', href: '#/generate' }}
+  >
+    <p>An output appears here once ComfyUI has confirmed its run.</p>
+  </EmptyState>
 {/if}
 {#if busy}<p role="status">Loading outputs…</p>
 {:else if cursor && !problem}<Button onclick={() => more?.()}

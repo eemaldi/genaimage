@@ -30,6 +30,7 @@
     type RunPins,
   } from './card-utils';
   import type { Confirmation } from './model';
+  import StatusBadge, { type Tone } from '../ui/StatusBadge.svelte';
   import UploadValue from './UploadValue.svelte';
 
   let {
@@ -61,6 +62,13 @@
     },
   };
   const controller = new AbortController();
+  const statusTones: Partial<Record<Confirmation['status'], Tone>> = {
+    pending: 'warning',
+    invoking: 'info',
+    succeeded: 'success',
+    failed: 'danger',
+    outcome_unknown: 'warning',
+  };
   let status = $state(initialConfirmation.status);
   let preview = $state<unknown>(initialConfirmation.preview);
   let previewToken = $state(initialConfirmation.preview_token);
@@ -559,10 +567,7 @@
       <p class="eyebrow">{copy.eyebrow}</p>
       <h3 id={`${uid}-title`}>{copy.title}</h3>
     </div>
-    <span
-      class:danger={status === 'failed' || status === 'outcome_unknown'}
-      class="status">{status}</span
-    >
+    <StatusBadge tone={statusTones[status] ?? 'neutral'} label={status} />
   </header>
 
   <div class="confirmation-body">
@@ -1103,10 +1108,6 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }
-  .status {
-    text-transform: capitalize;
-  }
-  .danger,
   .error-text {
     color: var(--danger);
   }

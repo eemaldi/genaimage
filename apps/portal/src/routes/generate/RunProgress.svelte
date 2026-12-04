@@ -9,7 +9,7 @@
   } from '../../lib/ui/ProblemDetails.svelte';
   import type { components } from '../../lib/api/schema';
   import Thumbnail from '../gallery/Thumbnail.svelte';
-  import StatusBadge from '../jobs/StatusBadge.svelte';
+  import StatusBadge from '../../lib/ui/RunStatusBadge.svelte';
   import { compareTime, mergeRunEvent, type RunRow } from '../jobs/run-list';
 
   type Run = components['schemas']['RunResponse'];

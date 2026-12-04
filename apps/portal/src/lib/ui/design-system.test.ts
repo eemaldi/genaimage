@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
+import { statuses } from '../../routes/jobs/run-model';
 import EmptyState from './EmptyState.svelte';
+import RunStatusBadge from './RunStatusBadge.svelte';
 import StatusBadge, { type Tone } from './StatusBadge.svelte';
 
 afterEach(cleanup);
@@ -65,4 +67,21 @@ it('offers no action when none is given', () => {
   render(EmptyState, { title: 'Nothing here' });
   expect(screen.queryByRole('button')).toBeNull();
   expect(screen.queryByRole('link')).toBeNull();
+});
+
+it.each(Object.entries(statuses))(
+  'shows run status %s with its label, icon and tone',
+  (status, info) => {
+    const { container } = render(RunStatusBadge, { status });
+    const badge = container.querySelector('.ui-badge')!;
+    expect(badge.getAttribute('data-tone')).toBe(info.tone);
+    expect(badge.textContent).toBe(`${info.icon}${info.label}`);
+  },
+);
+
+it('never shows an unrecognised run status as success', () => {
+  const { container } = render(RunStatusBadge, { status: 'succeeded' });
+  const badge = container.querySelector('.ui-badge')!;
+  expect(badge.getAttribute('data-tone')).toBe('warning');
+  expect(badge.textContent).toContain('Unknown status');
 });

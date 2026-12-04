@@ -7,6 +7,7 @@ test('only completed is presented as completion, including for future status val
     expect(describeStatus(status)).toEqual({
       label: 'Unknown status',
       icon: '?',
+      tone: 'warning',
     });
   }
 });

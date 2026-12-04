@@ -10,7 +10,7 @@
     type Problem,
   } from '../../lib/ui/ProblemDetails.svelte';
   import { navigateHash } from '../../navigation';
-  import StatusBadge from '../jobs/StatusBadge.svelte';
+  import StatusBadge from '../../lib/ui/RunStatusBadge.svelte';
   import { describeStatus, type Run } from '../jobs/run-model';
   import { formatRecordedValue } from '../gallery/parameter-diff';
   import Thumbnail from '../gallery/Thumbnail.svelte';

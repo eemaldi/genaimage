@@ -7,6 +7,7 @@
   } from 'svelte/reactivity';
   import { api, ApiProblemError } from '../../lib/api/client';
   import { events } from '../../lib/api/events';
+  import EmptyState from '../../lib/ui/EmptyState.svelte';
   import Button from '../../lib/ui/Button.svelte';
   import Dialog from '../../lib/ui/Dialog.svelte';
   import Input from '../../lib/ui/Input.svelte';
@@ -16,7 +17,7 @@
   } from '../../lib/ui/ProblemDetails.svelte';
   import type { RouteProps } from '../../router';
   import { navigateHash } from '../../navigation';
-  import StatusBadge from './StatusBadge.svelte';
+  import StatusBadge from '../../lib/ui/RunStatusBadge.svelte';
   import { createRunList } from './run-list';
   import { canCancel, isRunStatus, statuses, type Run } from './run-model';
 
@@ -411,10 +412,12 @@
       {/each}
     </ul>
   {:else if !$list.loading && !$list.error}
-    <p>
-      No runs match these filters on this page. Submit one from Generate or Chat
-      and it appears here.
-    </p>
+    <EmptyState
+      title="No runs match these filters on this page"
+      action={{ label: 'Go to Generate', href: '#/generate' }}
+    >
+      <p>Submit a run from Generate or Chat and it appears here.</p>
+    </EmptyState>
   {/if}
   {#if cursor || $list.next}
     <nav class="row-heading" aria-label="Run pages">

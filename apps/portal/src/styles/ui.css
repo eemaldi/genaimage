@@ -38,6 +38,26 @@ h3 {
   font-size: var(--text-subheading);
   line-height: var(--leading-heading);
 }
+.app-page :where(h2) {
+  margin-block: var(--stack-section) var(--stack-tight);
+}
+.app-page :where(section):not(:first-child) {
+  margin-block-start: var(--stack-section);
+}
+.app-page :where(h3, h4) {
+  margin-block: var(--stack-default) var(--stack-tight);
+}
+.app-page :where(h2, h3, h4):first-child,
+.app-page
+  :where(.ui-card, .ui-empty, [class*='heading'], header, summary)
+  > :where(h2, h3, h4) {
+  margin-block: 0;
+}
+.app-page
+  :where(p, .ui-field, ul, dl, table)
+  + :where(.ui-button, button, .ui-field, form, table) {
+  margin-block-start: var(--stack-tight);
+}
 .text-small {
   font-size: var(--text-small);
 }

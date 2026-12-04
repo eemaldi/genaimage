@@ -4,8 +4,10 @@
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { api, workflowThumbnailUrl } from '../../lib/api/client';
   import type { components } from '../../lib/api/schema';
+  import EmptyState from '../../lib/ui/EmptyState.svelte';
   import Button from '../../lib/ui/Button.svelte';
   import Input from '../../lib/ui/Input.svelte';
+  import StatusBadge from '../../lib/ui/StatusBadge.svelte';
   import Select from '../../lib/ui/Select.svelte';
   import ProblemDetails from '../../lib/ui/ProblemDetails.svelte';
   import WorkflowSuggest from '../../lib/workflow-suggest/WorkflowSuggest.svelte';
@@ -174,10 +176,15 @@
     </section>
   {/if}
   {#if workflows.length === 0}
-    <p>
-      No workflows found. Add a workflow manifest to the configured workflows
-      directory.
-    </p>
+    <EmptyState
+      title="No workflows found"
+      action={{ label: 'Import a workflow', href: '#/workflows/import' }}
+    >
+      <p>
+        Add a workflow manifest to the configured workflows directory, or import
+        a ComfyUI workflow.
+      </p>
+    </EmptyState>
   {:else}
     <div class="filters">
       <Input
@@ -259,10 +266,11 @@
                 {/if}
               </h2>
               <p class="badges">
-                <span class="badge">{sourceLabel(item.source)}</span>
-                {#if !available}<span class="badge unavailable"
-                    >Unavailable</span
-                  >{/if}
+                <StatusBadge tone="neutral" label={sourceLabel(item.source)} />
+                {#if !available}<StatusBadge
+                    tone="danger"
+                    label="Unavailable"
+                  />{/if}
               </p>
               {#if !available}
                 <p class="reason">
@@ -342,17 +350,6 @@
     flex-wrap: wrap;
     gap: var(--space-2);
     margin: 0;
-  }
-  .badge {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    padding-inline: var(--space-2);
-    font-size: var(--text-small);
-  }
-  .badge.unavailable {
-    border-color: var(--danger);
-    color: var(--danger);
-    font-weight: var(--weight-strong);
   }
   .reason {
     color: var(--danger);
