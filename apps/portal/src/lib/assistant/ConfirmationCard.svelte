@@ -511,6 +511,14 @@
 {#snippet modelCheck(check: ModelCheck)}
   <p class="model-check" class:model-warning={check.status !== 'verified'}>
     {#if check.status === 'verified'}
+      <StatusBadge tone="success" label="Verified" />
+    {:else}
+      <StatusBadge
+        tone="warning"
+        label={check.status === 'failed' ? 'Rejected' : 'Not checked'}
+      />
+    {/if}
+    {#if check.status === 'verified'}
       Model files: verified against ComfyUI
       {#each check.files as file (file.parameter)}
         <code>{file.parameter} = {file.value}</code>
@@ -1188,8 +1196,7 @@
     margin-inline-start: var(--space-2);
   }
   .model-warning {
-    color: var(--danger);
-    font-weight: var(--weight-strong);
+    color: var(--warning);
   }
   .unknown {
     color: var(--danger);
