@@ -25,8 +25,12 @@ binary_size_row() {
 }
 
 git fetch -q origin
+if ! git rev-parse -q --verify "origin/$branch" >/dev/null; then
+  echo "origin/$branch does not exist; push the branch first." >&2
+  exit 2
+fi
 if ! git merge-base --is-ancestor origin/main "origin/$branch"; then
-  echo "origin/$branch is behind origin/main; start a fresh developer to rebase." >&2
+  echo "origin/$branch is behind origin/main; have the developer rebase it." >&2
   exit 2
 fi
 if ! grep -Eq "(Closes|Refs) #$issue\b" "$body"; then

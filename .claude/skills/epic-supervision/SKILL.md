@@ -15,19 +15,25 @@ Copy this checklist and keep it current:
 ```text
 - [ ] Open the session memory and consolidate any left from earlier sessions
 - [ ] Plan the epic
-- [ ] For each work item: develop, review, open the PR, merge
+- [ ] For each work item: develop, review, open the PR, merge, and keep the board status in step
 - [ ] Close the epic
 - [ ] Consolidate the session (every session, even if the epic is unfinished)
 ```
 
-## Subagents are single-use
+## Reuse developers, never reviewers
 
-**Do not resume subagents. Every time a subagent reports, it is finished. If you
-need that role again, start a fresh one.** This applies to developers and
-reviewers, including review fixes, rebases, follow-up questions and recovery.
+**Reviewers are single-use: start a fresh one for every round.** A reviewer
+that saw the last round defends its own findings.
 
-A fresh subagent knows nothing about earlier work, so every prompt after the
-first one for a work item carries a handoff brief:
+**Developers may be resumed with `SendMessage`** for review fixes, rebases and
+recovery after a usage limit, as long as their work is committed or still in
+the worktree. In epic 10, resumed developers kept their context and finished
+fix rounds and rebases faster than fresh ones rebuilt from a brief. Start a
+fresh developer instead when the agent cannot be found, its context is
+confused, or the item changes component.
+
+A fresh subagent knows nothing about earlier work, so every prompt to one after
+the first for a work item carries a handoff brief:
 
 - the role, issue, difficulty and exact task;
 - the existing worktree, branch and latest SHA;
@@ -38,6 +44,8 @@ first one for a work item carries a handoff brief:
 - every review finding so far, with your decision and reason;
 - whether `origin/main` has moved, what the merge changed and whether a rebase
   is needed.
+
+A resumed developer needs only the findings, decisions and rebase target.
 
 Run only one subagent at a time in a worktree.
 
@@ -76,18 +84,21 @@ this file.
 3. Ask the user only about decisions that change the design. Examples are
    routing style, whether a page PR may include small API changes, how many
    developers run in parallel, and whether to close the epic at the end.
-4. Track each work item as a todo with dependencies. Run independent items in
+4. If the user asks for the GitHub project board to be kept in sync, run
+   `board.sh <issue> "<status>"` from this skill's directory: `In progress` on
+   dispatch, `In review` when the PR opens and `Done` on merge.
+5. Track each work item as a todo with dependencies. Run independent items in
    waves of at most three. Split hard and very hard issues into Easy or Medium
    components (see section 2).
-5. If the user approves a new runtime dependency, make the approval depend on
+6. If the user approves a new runtime dependency, make the approval depend on
    measuring the release binary first. In epic 7, `jsonschema` took the binary
    over the 25 MiB budget even without default features. It was only replaced
    by a small hand-written validator after the runtime was built on it.
-6. When parallel branches each add a SQLite migration, have each add one
+7. When parallel branches each add a SQLite migration, have each add one
    self-contained entry to `MIGRATIONS`. The branch merged second renumbers
    its entry and its upgrade test. Unshipped migrations on one branch are
    merged into a single migration before its PR.
-7. Never check out a branch in your own worktree. Inspect other refs with
+8. Never check out a branch in your own worktree. Inspect other refs with
    `git show origin/main:<path>`, `git ls-tree` or `git -C <worktree>`.
 
 ## 2. Pick a model
@@ -114,6 +125,10 @@ that worked:
 - Backend prerequisite, then UI.
 - A form's widgets, then review and submit.
 - Core and server, then the client and portal.
+
+Haiku developers ended their turn with CI still running and nothing committed
+three times in epic 10, despite explicit instructions. Use Sonnet at `medium`
+for Medium items whose delivery matters, or plan a delivery-only follow-up.
 
 Treat anything that touches run submission, reconciliation, idempotency,
 provenance or numeric exactness as at least Hard, so Sonnet 5.5 develops and
@@ -192,7 +207,8 @@ stopped requiring tool support, so tool callers must call `check_request`.
    - **Spin off** a backend prerequisite to a separate developer and PR when a
      UI finding can only be fixed server-side. Examples are a re-run endpoint,
      workflow revision pinning and explicit reconcile outcomes.
-3. Start a fresh developer with a handoff brief that lists your decisions.
+3. Send your decisions to the developer (resumed, or fresh with a handoff
+   brief).
 4. When it reports, start a fresh reviewer. Give it the earlier findings and
    decisions, so it verifies the fixes and does not re-raise overruled points.
 5. After about three rounds on one branch, give the next reviewer a High-only
@@ -227,10 +243,11 @@ stopped requiring tool support, so tool callers must call `check_request`.
    `Closes #<issue>` (or `Refs #<issue>` if the issue must stay open),
    `Part of #<epic>`, each exact validation command with its result, the
    checklist, and any decision you overruled or recorded as a follow-up.
-2. Run `ship_pr.sh <branch> <issue> "<title>" <body-file>` from this skill's
+2. Push the branch first (`git -C <worktree> push -u origin <branch>`), then run
+   `ship_pr.sh <branch> <issue> "<title>" <body-file>` from this skill's
    directory. It:
-   - refuses a branch that is behind `origin/main` (start a fresh developer to
-     rebase it), or a body that doesn't reference the issue;
+   - refuses a branch that is behind `origin/main` (have the developer rebase
+     it), or a body that doesn't reference the issue;
    - opens the PR, waits 20 seconds and then watches the checks (starting
      the watch immediately can report "no checks" and exit);
    - merges with `--merge` only if every check passes;
@@ -266,14 +283,18 @@ subagent that has not reported and can no longer be found as lost.
 
 1. Read the session memory. For each in-flight item, check its worktree with
    `git status -sb` and `git log`, and check the remote branch.
-2. Start fresh developers with a handoff brief that also describes the remote
+2. Resume each developer whose agent still exists. For the rest, start fresh
+   developers with a handoff brief that also describes the remote
    SHA, the uncommitted local changes and any half-finished rebase. Tell each one
    to keep the correct work, delete build leftovers such as `*.o`/`*.res`, and
    finish the remaining task.
 3. For a lost review, start a fresh reviewer with the earlier decisions.
 
-Usage limits also end background subagents mid-task; their uncommitted work
-survives in the worktree.
+Usage limits end every background subagent at once; their uncommitted work
+survives in the worktree. After the limit resets, resume each developer with
+`SendMessage` (it keeps its context) and start fresh ones only for agents that
+cannot be found. The scratchpad can be wiped too, so keep helper scripts in this
+skill, not in the scratchpad.
 
 When a report arrives but the notification says the subagent still has
 background work, check that its worktree is committed and stop it before you
@@ -414,3 +435,27 @@ abandoned. If a session ended without it, do it at the start of the next one.
     task, as `submit_and_monitor` does.
   - **Assistant tools:** `preview` must be deterministic, because each
     decision re-runs it.
+- Epic 10 (characters, chat-only mode, character-art pack) added these:
+  - **Append-only records:** SQLite delete triggers do not fire on
+    `INSERT OR REPLACE`, so guard REPLACE too. Ids parsed from text must
+    round-trip (`+1` and `001` split one output into two).
+  - **Idempotency:** a new create API needs its idempotency storage in the
+    core migration, not added later at the server stage.
+  - **New value sources** (profiles, templates, packs) must be checked against
+    guardrail-sensitive kinds: image uploads and seeds.
+  - **Silent truncation:** a generic result trimmer hollows paged rows and specs
+    while the cursor advances. Paged and structured tools bound themselves and
+    say when they are incomplete.
+  - **Fail-closed scans:** content-addressed ids (`sha256:`) allow a generic
+    scan of every argument string for unattached uploads.
+  - **Weak tests:** tool tests that call `invoke` directly bypass schema
+    validation; test through the chat or `validate_instance`. Cargo test
+    filters can silently match zero tests.
+  - **CI guards** that compare against the base must handle the PR that
+    introduces them. Test the PR path in CI, not only locally.
+  - **Real hardware** found what fakes cannot: Ollama's OpenAI endpoint
+    silently cut a 5.6k-token turn to its 4,096 default context, and ComfyUI
+    crashes left runs monitored forever. Plan a real-machine trial before the
+    UX pass.
+  - **Binary headroom:** the binary ended at about 24.1 MB, under 1 MB from the
+    budget. Measure before adding any runtime dependency.
