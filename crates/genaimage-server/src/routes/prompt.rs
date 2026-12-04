@@ -136,6 +136,10 @@ fn problem(error: HarnessError) -> Problem {
             StatusCode::UNPROCESSABLE_ENTITY,
             "Correct the prompt, mode-specific fields and selected workflow parameter.",
         ),
+        HarnessError::ContextWindow(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Follow the fix named above, then request proposals again.",
+        ),
         HarnessError::PromptAssistProvider(_) => (
             StatusCode::BAD_GATEWAY,
             "Check the local LLM response format and connection, then request proposals again.",

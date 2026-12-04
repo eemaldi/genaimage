@@ -233,6 +233,19 @@ impl ConversationService {
         Ok(self)
     }
 
+    /// The request a new conversation sends before the user has typed anything:
+    /// the system prompt in use and every registered tool schema. It writes
+    /// nothing, so the doctor can size it.
+    pub async fn first_turn_request(&self, model: &str) -> Result<ChatRequest> {
+        Ok(ChatRequest {
+            model: model.to_owned(),
+            messages: vec![ChatMessage::System(
+                self.templates.peek(SYSTEM_PROMPT_TEMPLATE).await?,
+            )],
+            tools: tool_definitions(&self.tools),
+        })
+    }
+
     pub async fn create_conversation(&self, title: String) -> Result<AssistantConversation> {
         let model = self.model.clone().ok_or_else(|| {
             HarnessError::AssistantNotConfigured("no text model is selected".into())

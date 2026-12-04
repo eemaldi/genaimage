@@ -97,6 +97,7 @@ macro_rules! setting_fields {
             "llm.connect_timeout_secs" => llm.connect_timeout_secs: integer,
             "llm.request_timeout_secs" => llm.request_timeout_secs: integer,
             "llm.idle_timeout_secs" => llm.idle_timeout_secs: integer,
+            "llm.context_window" => llm.context_window: optional_integer,
             "paths.state_database" => state_database: path,
             "paths.workflows" => workflows: path,
             "paths.runs" => runs: path,
@@ -230,7 +231,7 @@ impl ResolvedConfig {
                         )
                         .map_err(SettingIssue::from_validation)?;
                         *$field = resolved;
-                        Ok(TomlValue::from(path))
+                        Ok(Some(TomlValue::from(path)))
                     })
                 };
                 (integer, $field:expr) => {
@@ -238,20 +239,28 @@ impl ResolvedConfig {
                         let toml = i64::try_from(number)
                             .map_err(|_| SettingIssue::new(&key, "use an integer in TOML range"))?;
                         *$field = number;
-                        Ok(TomlValue::from(toml))
+                        Ok(Some(TomlValue::from(toml)))
                     })
+                };
+                (optional_integer, $field:expr) => {
+                    parse::<Option<u32>>(&key, value, "a positive integer in range, or null").map(
+                        |number| {
+                            *$field = number;
+                            number.map(|number| TomlValue::from(i64::from(number)))
+                        },
+                    )
                 };
                 (string, $field:expr) => {
                     parse::<String>(&key, value, "a string").map(|text| {
                         *$field = text.clone();
-                        TomlValue::from(text)
+                        Some(TomlValue::from(text))
                     })
                 };
                 (strings, $field:expr) => {
                     parse::<Vec<String>>(&key, value, "an array of strings").map(|strings| {
                         let array: toml_edit::Array = strings.iter().map(|s| s.as_str()).collect();
                         *$field = strings;
-                        TomlValue::from(array)
+                        Some(TomlValue::from(array))
                     })
                 };
             }
@@ -291,7 +300,7 @@ fn parse<T: DeserializeOwned>(
 /// The validated configuration and pending edits to its original config file.
 pub struct SettingsUpdate {
     config: ResolvedConfig,
-    edits: BTreeMap<String, TomlValue>,
+    edits: BTreeMap<String, Option<TomlValue>>,
     api_key_edit: Option<Option<String>>,
 }
 
@@ -455,10 +464,16 @@ impl SettingsUpdate {
         let mut doc = original.as_deref().unwrap_or_default().parse::<DocumentMut>().map_err(|_| {
             HarnessError::SettingsConflict("The configuration file cannot be edited without losing formatting. Edit it manually and restart.")
         })?;
-        for (key, mut value) in self.edits {
+        for (key, value) in self.edits {
             let (section, key) = key
                 .split_once('.')
                 .expect("editable settings have a section");
+            let Some(mut value) = value else {
+                if let Some(table) = doc.get_mut(section).and_then(Item::as_table_like_mut) {
+                    table.remove(key);
+                }
+                continue;
+            };
             let table = doc
                 .entry(section)
                 .or_insert(Item::Table(Table::new()))
@@ -663,6 +678,84 @@ mod tests {
             .unwrap();
         assert!(!cleared.llm_api_key_set());
         assert!(!fs::read_to_string(&path).unwrap().contains("api_key"));
+    }
+
+    #[test]
+    fn the_context_window_is_optional_and_identical_after_a_reload() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path().join(PROJECT_CONFIG);
+        let load = |window: Option<&'static str>| {
+            HarnessConfig::load_with(workspace.path(), Some(&path), workspace.path(), |name| {
+                match name {
+                    "XDG_CONFIG_HOME" | "XDG_DATA_HOME" => {
+                        Some(workspace.path().to_str().unwrap().to_owned())
+                    }
+                    "GENAIMAGE_LLM_CONTEXT_WINDOW" => window.map(str::to_owned),
+                    _ => None,
+                }
+            })
+        };
+        let patch = |value: Value| BTreeMap::from([("llm.context_window".into(), value)]);
+        fs::write(&path, "[llm]\n# keep me\ntext_model = \"local\"\n").unwrap();
+        let initial = load(None).unwrap();
+        assert_eq!(initial.llm.context_window, None);
+        assert_eq!(initial.settings_values()["llm.context_window"], Value::Null);
+
+        let saved = initial
+            .propose_settings(patch(json!(8192)))
+            .unwrap()
+            .persist()
+            .unwrap();
+        let reloaded = load(None).unwrap();
+        assert_eq!(saved.llm.context_window, Some(8192));
+        assert_eq!(reloaded.llm.context_window, Some(8192));
+        assert_eq!(reloaded.settings_values(), saved.settings_values());
+        assert!(fs::read_to_string(&path).unwrap().contains("# keep me"));
+
+        let cleared = saved
+            .propose_settings(patch(Value::Null))
+            .unwrap()
+            .persist()
+            .unwrap();
+        assert_eq!(cleared.llm.context_window, None);
+        assert_eq!(load(None).unwrap().llm.context_window, None);
+        let contents = fs::read_to_string(&path).unwrap();
+        assert!(!contents.contains("context_window") && contents.contains("# keep me"));
+
+        for bad in [json!(0), json!(-1), json!("big"), json!(4_294_967_296_u64)] {
+            assert!(cleared.propose_settings(patch(bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn an_environment_context_window_is_read_only_and_must_be_positive() {
+        let workspace = tempfile::tempdir().unwrap();
+        let load = |value: &'static str| {
+            HarnessConfig::load_with(
+                workspace.path(),
+                None,
+                workspace.path(),
+                |name| match name {
+                    "XDG_CONFIG_HOME" | "XDG_DATA_HOME" => {
+                        Some(workspace.path().to_str().unwrap().to_owned())
+                    }
+                    "GENAIMAGE_LLM_CONTEXT_WINDOW" => Some(value.to_owned()),
+                    _ => None,
+                },
+            )
+        };
+        let config = load("16384").unwrap();
+        assert_eq!(config.llm.context_window, Some(16384));
+        assert!(matches!(
+            config.setting_source("llm.context_window"),
+            SettingSource::Env("GENAIMAGE_LLM_CONTEXT_WINDOW")
+        ));
+        assert!(config
+            .propose_settings(BTreeMap::from([("llm.context_window".into(), json!(1))]))
+            .is_err());
+        assert_eq!(load("").unwrap().llm.context_window, None);
+        assert!(load("0").is_err());
+        assert!(load("lots").is_err());
     }
 
     #[test]

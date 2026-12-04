@@ -118,17 +118,40 @@ pub struct ReportedCapabilities {
 /// known unsupported capabilities with [`HarnessError::Configuration`] naming
 /// the model and capability before returning a stream.
 ///
+/// A request that [`crate::llm_context::required_tokens`] says cannot fit the
+/// context window must fail with an actionable [`HarnessError::ContextWindow`]
+/// rather than reach a server that would silently truncate it.
+///
 /// Tool calls are proposals, not confirmation or permission to submit a run.
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
     async fn chat_stream(&self, request: ChatRequest) -> Result<ChatStream>;
     async fn list_models(&self) -> Result<Vec<LlmModel>>;
-
     /// Capabilities the server reports for one model, for diagnostics only.
     /// The default reports no evidence.
     async fn reported_capabilities(&self, _model: &str) -> Result<ReportedCapabilities> {
         Ok(ReportedCapabilities::default())
     }
+
+    /// What the provider knows about the context window it will use for `model`.
+    async fn context_window(&self, _model: &str) -> Result<ContextWindow> {
+        Ok(ContextWindow::Unknown)
+    }
+}
+
+/// The context window of a model, in tokens. Unknown is never guessed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContextWindow {
+    Unknown,
+    /// A window the provider was told or enforces.
+    Fixed(u32),
+    /// The provider sizes the window to each request, up to `max` tokens: the
+    /// model's own maximum or a safety cap, whichever is lower. `model_max` is
+    /// the model's own maximum, `None` when it is unknown.
+    Sized {
+        max: u32,
+        model_max: Option<u32>,
+    },
 }
 
 /// How a client renders a confirmation. The protocol never differs: both tiers

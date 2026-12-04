@@ -59,6 +59,11 @@ ComfyUI image generation, assisted by local LLMs. Read
     was shown. Drop invalid items with a note; never coerce them. The
     assistant never chooses image inputs.
   - Never fall back between the text and vision model roles.
+- Never send a request the model's context window cannot hold: a local server
+  truncates silently. The provider refuses it with `HarnessError::ContextWindow`
+  (an actionable text that names `llm.context_window` and may be shown verbatim),
+  and the `llm.context` doctor check uses the same estimate. An unknown window
+  stays unknown; never guess it.
 - Reconcile an ambiguous prompt submission against ComfyUI queue/history;
   never blindly retry it.
 - Preserve source workflows and previously written run/production records.

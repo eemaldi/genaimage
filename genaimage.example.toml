@@ -21,6 +21,9 @@ allowed_hosts = []
 connect_timeout_secs = 5
 request_timeout_secs = 60
 idle_timeout_secs = 30
+# The model's context window in tokens. Leave unset when unknown. Ollama is sized
+# automatically; for another server set the context length it loads the model with.
+# context_window = 16384
 # Optional reviewed capability overrides, keyed by the exact model ID:
 # [llm.capabilities."model-id"]
 # tools = true

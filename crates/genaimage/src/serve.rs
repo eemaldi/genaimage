@@ -124,14 +124,9 @@ async fn open_harness(
     )?;
     let mut registry = ExtensionRegistry::from_config(&config, ComfyUiClient::new)?;
     if !config.llm.base_url.is_empty() {
-        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleProviderOptions {
-            base_url: config.llm.base_url.clone(),
-            api_key: config.llm.api_key.clone(),
-            allowed_hosts: config.llm.allowed_hosts.clone(),
-            connect_timeout: Duration::from_secs(config.llm.connect_timeout_secs),
-            first_byte_timeout: Duration::from_secs(config.llm.request_timeout_secs),
-            idle_timeout: Duration::from_secs(config.llm.idle_timeout_secs),
-        })?;
+        let provider = OpenAiCompatibleProvider::new(
+            OpenAiCompatibleProviderOptions::from_config(&config.llm),
+        )?;
         registry.register_llm_provider(genaimage_core::LLM_PROVIDER, Arc::new(provider))?;
     }
     let llm_roles = LlmRoles::new(

@@ -1084,6 +1084,49 @@ intended local options when their compatible APIs are enabled. The registered
 provider drives assistant conversations and tools, prompt assist, workflow
 suggestion, operator-requested output reviews and settings capability probes.
 
+### Context window
+
+A local server truncates a prompt that exceeds its context window without
+saying so, and Ollama's default is 4096 tokens, less than the assistant's first
+turn. `genaimage-core` (`llm_context.rs`) estimates a request from its serialised
+bytes (three bytes per token, a fixed allowance per image, no tokenizer
+dependency) and reserves 2048 tokens for the answer. `LlmProvider::context_window`
+reports what the provider will use: `Unknown`, `Fixed` (the declared
+`llm.context_window`) or `Sized` (Ollama, up to a cap). Every chat request, from
+the assistant, prompt assist, suggestions and vision review alike, passes through
+the provider, which refuses one that cannot fit with `HarnessError::ContextWindow`
+before sending anything. The assistant's stream forwards that text verbatim as
+the terminal `error` event (other provider errors stay generic), the failed
+message stores the same text so a reloaded conversation shows it, and prompt
+assist, workflow suggestions and vision review answer 422 with it; it names
+`llm.context_window` and holds no secret.
+
+On an Ollama endpoint the provider chooses the native `/api/chat` over
+`/v1/chat/completions`, because only the native API takes `options.num_ctx`.
+The two share the same messages, tools and images; the native stream is
+newline-delimited JSON with whole tool calls. Detection (`/api/version`) is
+remembered when it is positive or a definitive "not Ollama" (a 2xx that is not a
+version, as from a gateway or proxy, or a 4xx other than 408 and 429, or 501);
+a 5xx, 408, 429, a timeout or a transport error is an error naming the problem,
+never a verdict, so a transient failure cannot turn truncation protection off.
+Both metadata calls are capped at five seconds, and a hung `/api/show` is an
+unknown maximum. The `/v1` stream treats `finish_reason` `length` like the native
+`done_reason`, as an error. The model's maximum (`/api/show`) is
+cached on success; when Ollama does not report one the window is reported as
+`Sized` with an unknown `model_max`, capped at 32768, the doctor warns, and the
+miss is remembered for 30 seconds. The sized window only grows, so the model is
+not reloaded between requests. The native stream is also checked against its
+own signals: `done_reason` `length`, or evaluated plus generated tokens reaching
+`num_ctx`, ends it with a `ContextWindow` error instead of a normal completion,
+and tool calls are held until the stream is done so a failed stream leaves none
+behind. The
+`llm.context` doctor check compares the same estimate of
+`ConversationService::first_turn_request` with `context_window`, so it cannot
+disagree with the provider. The alternatives were left out for now: a smaller
+tool set per phase changes which tools the model can see mid-conversation, and
+compacting history would rewrite what the user said; both need explicit
+design and are not yet implemented.
+
 Core vision review sends the verified output bytes and recorded run parameters
 through the exact configured vision role model on each request. It never falls
 back to the text model. The `POST /api/v1/outputs/{id}/review` operator endpoint

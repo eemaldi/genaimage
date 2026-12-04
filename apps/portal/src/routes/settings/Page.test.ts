@@ -11,7 +11,7 @@ import { ApiProblemError, type api } from '../../lib/api/client';
 import type { components } from '../../lib/api/schema';
 import Page from './Page.svelte';
 import App from '../../App.svelte';
-import { formFrom, validate } from './form';
+import { formFrom, patchFrom, validate } from './form';
 
 const fake = vi.hoisted(() => ({
   getSettingsWithRevision: vi.fn<typeof api.getSettingsWithRevision>(),
@@ -37,6 +37,7 @@ function fixture(): Settings {
     'llm.connect_timeout_secs': 5,
     'llm.request_timeout_secs': 60,
     'llm.idle_timeout_secs': 30,
+    'llm.context_window': null,
     'llm.allowed_hosts': [],
     'paths.state_database': '/state.sqlite3',
     'paths.workflows': '/workflows',
@@ -743,4 +744,20 @@ test('reports live application after a successful refresh', async () => {
   expect(
     await screen.findByText('All saved settings are active without a restart.'),
   ).toBeTruthy();
+});
+
+test('the context window is optional: empty is unknown and clears the setting', () => {
+  const settings = fixture();
+  const form = formFrom(settings);
+  expect(form['llm.context_window']).toBe('');
+  expect(validate(form, settings)['llm.context_window']).toBeUndefined();
+  expect(patchFrom(form, settings)).toEqual({});
+  form['llm.context_window'] = '8192';
+  expect(patchFrom(form, settings)).toEqual({ 'llm.context_window': 8192 });
+  form['llm.context_window'] = '0';
+  expect(validate(form, settings)['llm.context_window']).toBeTruthy();
+  settings.settings['llm.context_window'].value = 8192;
+  form['llm.context_window'] = '';
+  expect(validate(form, settings)['llm.context_window']).toBeUndefined();
+  expect(patchFrom(form, settings)).toEqual({ 'llm.context_window': null });
 });

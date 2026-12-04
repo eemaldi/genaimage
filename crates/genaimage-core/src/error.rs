@@ -8,6 +8,11 @@ pub type Result<T> = std::result::Result<T, HarnessError>;
 pub enum HarnessError {
     #[error("configuration error: {0}")]
     Configuration(String),
+    /// The model's context window cannot hold a request, or its setting is
+    /// unusable. The text names the fix and holds no secret, so a client may show
+    /// it verbatim.
+    #[error("{0}")]
+    ContextWindow(String),
     #[error("configuration error: {key}='{value}': {reason}")]
     InvalidSetting {
         key: String,

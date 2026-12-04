@@ -1,6 +1,9 @@
 use axum::{extract::State, Json};
 use genaimage_api::{DoctorCheck, DoctorReport, DoctorStatus};
-use genaimage_core::doctor::{self, DoctorOptions};
+use genaimage_core::{
+    doctor::{self, DoctorOptions},
+    LlmRole,
+};
 
 use crate::AppState;
 
@@ -22,11 +25,24 @@ use crate::AppState;
 )]
 pub(super) async fn doctor(State(state): State<AppState>) -> Json<DoctorReport> {
     let restart_required = state.settings.get().1.restart_required;
+    let (first_turn, first_turn_error) = match state
+        .conversation_service()
+        .first_turn_request(state.llm_roles().model(LlmRole::Text))
+        .await
+    {
+        Ok(request) => (Some(request), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    let options = DoctorOptions {
+        first_turn,
+        first_turn_error,
+        ..DoctorOptions::default()
+    };
     let report = doctor::run(
         &state.harness(),
         state.llm_roles(),
         &restart_required,
-        &DoctorOptions::default(),
+        &options,
     )
     .await;
     Json(DoctorReport {

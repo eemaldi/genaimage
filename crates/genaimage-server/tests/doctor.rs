@@ -9,7 +9,7 @@ use common::{install_workflow, ApiHarness};
 use genaimage_api::{client::Client, DoctorCheck, DoctorReport, DoctorStatus};
 use genaimage_core::{
     doctor::{self, DoctorOptions, CHECK_IDS},
-    LlmRoles,
+    ChatMessage, ChatRequest, LlmRoles,
 };
 use genaimage_llm::{OpenAiCompatibleProvider, OpenAiCompatibleProviderOptions};
 use genaimage_test_support::{FakeLlmScript, FakeLlmServer};
@@ -83,6 +83,7 @@ fn direct_roles(api: &ApiHarness) -> LlmRoles {
         connect_timeout: Duration::from_secs(2),
         first_byte_timeout: Duration::from_secs(2),
         idle_timeout: Duration::from_secs(2),
+        context_window: config.context_window,
     })
     .unwrap();
     LlmRoles::new(
@@ -102,8 +103,23 @@ fn generous() -> DoctorOptions {
 #[tokio::test]
 async fn a_healthy_setup_reports_every_check_ok_without_fixes() {
     let (_llm, url) = llm(FakeLlmScript::default().with_models_response(models(true))).await;
-    let api = configured(&url, &[("GENAIMAGE_LLM_VISION_MODEL", "looker")]).await;
-    let report = doctor::run(&api.core, &direct_roles(&api), &[], &generous()).await;
+    let api = configured(
+        &url,
+        &[
+            ("GENAIMAGE_LLM_VISION_MODEL", "looker"),
+            ("GENAIMAGE_LLM_CONTEXT_WINDOW", "32768"),
+        ],
+    )
+    .await;
+    let options = DoctorOptions {
+        first_turn: Some(ChatRequest {
+            model: "assistant".into(),
+            messages: vec![ChatMessage::System("Be helpful.".into())],
+            tools: Vec::new(),
+        }),
+        ..generous()
+    };
+    let report = doctor::run(&api.core, &direct_roles(&api), &[], &options).await;
     let ids: Vec<&str> = report
         .checks
         .iter()

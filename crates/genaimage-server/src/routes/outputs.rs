@@ -752,6 +752,10 @@ fn review_problem(error: HarnessError) -> Problem {
             StatusCode::UNPROCESSABLE_ENTITY,
             "Correct the editable review prompt and use the pinned vision model.",
         ),
+        HarnessError::ContextWindow(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Follow the fix named above, then request the review again.",
+        ),
         HarnessError::VisionReviewResponse(_) => (
             StatusCode::BAD_GATEWAY,
             "The vision model did not return the required review JSON; edit the review prompt or choose another reviewed model.",

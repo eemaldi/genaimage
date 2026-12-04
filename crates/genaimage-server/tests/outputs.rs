@@ -15,7 +15,10 @@ use genaimage_api::{
     OutputResponse,
 };
 use genaimage_core::{RunRecord, RunRequest, RunStatus};
-use genaimage_test_support::{FakeLlmEvent, FakeLlmScript, FakeLlmServer, FakeToolCallDelta};
+use genaimage_test_support::{
+    FakeContextConfig, FakeContextLlmServer, FakeLlmEvent, FakeLlmScript, FakeLlmServer,
+    FakeToolCallDelta, FAKE_CONTEXT_MODEL,
+};
 use reqwest::{header, Method, StatusCode};
 use serde_json::{json, Value};
 
@@ -196,6 +199,41 @@ async fn reviews_with_the_pinned_vision_model_and_preserves_provenance() {
         run_before
     );
     assert_eq!(file_tree(&run_dir), files_before);
+    api.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_review_that_cannot_fit_the_context_window_is_a_422_naming_the_fix() {
+    let llm = FakeContextLlmServer::start(FakeContextConfig {
+        ollama: false,
+        ..Default::default()
+    })
+    .await;
+    let llm_url = llm.base_url();
+    let api = ApiHarness::start_with_config(
+        5,
+        &[
+            ("GENAIMAGE_LLM_URL", llm_url.as_str()),
+            ("GENAIMAGE_LLM_TEXT_MODEL", FAKE_CONTEXT_MODEL),
+            ("GENAIMAGE_LLM_VISION_MODEL", FAKE_CONTEXT_MODEL),
+            ("GENAIMAGE_LLM_CONTEXT_WINDOW", "2048"),
+        ],
+    )
+    .await;
+    let (_, output, _) = completed_review_output(&api).await;
+    let response = api
+        .request(Method::POST, &format!("{OUTPUTS}/{}/review", output.id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let problem: Value = response.json().await.unwrap();
+    let detail = problem["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("llm.context_window") && detail.contains("Nothing was sent"),
+        "{detail}"
+    );
+    assert!(llm.requests().is_empty());
     api.shutdown().await;
 }
 

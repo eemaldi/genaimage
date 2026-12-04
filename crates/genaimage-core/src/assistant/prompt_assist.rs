@@ -136,17 +136,24 @@ impl PromptAssistService {
             tools: Vec::new(),
         };
         binding.check_request(&chat)?;
-        let mut stream = binding
-            .provider()
-            .chat_stream(chat)
-            .await
-            .map_err(|error| {
-                HarnessError::PromptAssistProvider(format!("LLM prompt request failed: {error}"))
-            })?;
+        let mut stream =
+            binding
+                .provider()
+                .chat_stream(chat)
+                .await
+                .map_err(|error| match error {
+                    HarnessError::ContextWindow(_) => error,
+                    error => HarnessError::PromptAssistProvider(format!(
+                        "LLM prompt request failed: {error}"
+                    )),
+                })?;
         let mut response = String::new();
         while let Some(delta) = stream.next().await {
-            match delta.map_err(|error| {
-                HarnessError::PromptAssistProvider(format!("LLM prompt stream failed: {error}"))
+            match delta.map_err(|error| match error {
+                HarnessError::ContextWindow(_) => error,
+                error => {
+                    HarnessError::PromptAssistProvider(format!("LLM prompt stream failed: {error}"))
+                }
             })? {
                 ChatDelta::Text(text) => {
                     if response.len().saturating_add(text.len()) > LLM_RESPONSE_MAX_BYTES {

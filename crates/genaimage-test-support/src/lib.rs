@@ -5,9 +5,14 @@
 //! The default queue and history represent the most recently submitted prompt.
 
 mod api_fixture;
+mod fake_context_llm;
 mod fake_llm;
 mod fake_ollama;
 pub use api_fixture::{install_contract_workflow, ApiFixture};
+pub use fake_context_llm::{
+    ContextRequest, FakeContextConfig, FakeContextLlmServer, FakeDone, FakeShow, FakeVersion,
+    FAKE_CONTEXT_MODEL, GARBLED, READY,
+};
 pub use fake_llm::{FakeLlmEvent, FakeLlmScript, FakeLlmServer, FakeToolCallDelta};
 pub use fake_ollama::{FakeOllamaScript, FakeOllamaServer, FakePullStep};
 

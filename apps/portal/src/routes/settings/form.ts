@@ -4,7 +4,7 @@ export type Settings = components['schemas']['SettingsResponse'];
 export type Field = {
   key: string;
   label: string;
-  kind?: 'number' | 'hosts' | 'path';
+  kind?: 'number' | 'optional-number' | 'hosts' | 'path';
 };
 export const sections: { title: string; fields: Field[] }[] = [
   {
@@ -49,6 +49,11 @@ export const sections: { title: string; fields: Field[] }[] = [
         key: 'llm.idle_timeout_secs',
         label: 'Idle timeout (seconds)',
         kind: 'number',
+      },
+      {
+        key: 'llm.context_window',
+        label: 'Context window (tokens; empty when unknown)',
+        kind: 'optional-number',
       },
     ],
   },
@@ -196,7 +201,8 @@ export function validate(
     if (!setting) continue;
     if (setting.read_only && !field.key.endsWith('.base_url')) continue;
     const value = form[field.key];
-    if (field.kind === 'number') {
+    if (field.kind === 'optional-number' && value === '') continue;
+    if (field.kind === 'number' || field.kind === 'optional-number') {
       const n = Number(value);
       if (
         !/^[0-9]+$/.test(value) ||
@@ -251,9 +257,13 @@ export function patchFrom(
     patch[field.key] =
       field.kind === 'number'
         ? Number(form[field.key])
-        : field.kind === 'hosts'
-          ? JSON.parse(form[field.key])
-          : form[field.key];
+        : field.kind === 'optional-number'
+          ? form[field.key] === ''
+            ? null
+            : Number(form[field.key])
+          : field.kind === 'hosts'
+            ? JSON.parse(form[field.key])
+            : form[field.key];
   }
   return patch;
 }

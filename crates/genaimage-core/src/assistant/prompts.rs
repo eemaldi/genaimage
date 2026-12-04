@@ -77,6 +77,32 @@ impl PromptTemplates {
         Ok(())
     }
 
+    /// The text `load` would return, without writing anything: an edited file as
+    /// stored, otherwise the built-in default (a missing file or one awaiting its
+    /// upgrade becomes the default on load).
+    pub async fn peek(&self, name: &str) -> Result<String> {
+        validate_name(name)?;
+        let name = name.to_owned();
+        let builtin = self.builtins.get(&name).cloned().ok_or_else(|| {
+            HarnessError::Configuration(format!(
+                "assistant prompt template '{name}' has no built-in default"
+            ))
+        })?;
+        let data_dir = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let dirs = prompt_dirs(&data_dir, false)?;
+            let found = inspect(&data_dir, dirs.as_ref(), &name, builtin.as_bytes())?;
+            Ok(match (found.state.status, found.stored) {
+                (PromptStatus::Edited, Some(stored)) => stored,
+                _ => builtin,
+            })
+        })
+        .await
+        .map_err(|error| {
+            HarnessError::Configuration(format!("assistant prompt template task failed: {error}"))
+        })?
+    }
+
     pub async fn load(&self, name: &str) -> Result<PromptTemplate> {
         validate_name(name)?;
         let name = name.to_owned();
@@ -222,6 +248,7 @@ struct PromptDirs {
 struct Inspection {
     state: PromptTemplateState,
     filename: String,
+    stored: Option<String>,
 }
 
 /// Inspects every shipped template without writing. A missing prompts
@@ -308,6 +335,7 @@ fn inspect(
             previous_unshipped,
         },
         filename,
+        stored,
     })
 }
 
