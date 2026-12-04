@@ -452,11 +452,17 @@ runs the open tool loop described above. The target:
   confirmation ID as idempotency key and `outcome_unknown` are unchanged, and
   there is no bypass.
 - A compact catalogue of installed workflows, layouts, checkpoints and the
-  character in focus is sent with each turn; the context-window guard still
-  applies to every request.
+  character in focus is built in core on each turn and sent to the chat fallback
+  (and, in advanced mode, the loop); the context-window guard still applies to
+  every request.
 - The setting `assistant.mode` (`guided` by default, or `advanced`) keeps the free
   tool loop available. GenAImage recommends models and never downloads
-  checkpoints.
+  checkpoints. Delivery is split: #199a is the core pipeline, #199b the mode
+  setting, `revise` and `more`.
+- Pipeline state is rebuilt from the append-only audit through a dedicated store
+  query, so no migration is needed. Revising, `more`, a layout `profiles` field,
+  `step` stream events and an extraction or catalogue endpoint are not part of
+  this epic's first delivery.
 - The server attaches a visible correction to an assistant message that claims a
   submission no successful tool result backs, and the portal shows run cards
   driven by tool results only.
