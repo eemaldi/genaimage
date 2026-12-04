@@ -2,7 +2,7 @@
 
 Follow the shared guidance above and read [ADR 0001](docs/adr/0001-target-architecture.md)
 for the accepted target architecture.
-For the assistant, read [ADR 0002](docs/adr/0002-guided-assistant-pipeline.md):
+For the assistant, read [ADR 0004](docs/adr/0004-guided-assistant-pipeline.md):
 the guided pipeline (planned) in which the harness, not the LLM, makes the
 structural choices.
 

@@ -10,8 +10,8 @@ superseding decisions where appropriate.
 | --- | --- | --- |
 | [0001](0001-target-architecture.md) | Accepted | Target architecture |
 | [0002](0002-comfyui-image.md) | Accepted | ComfyUI container image for Docker Compose |
-| [0002](0002-guided-assistant-pipeline.md) | Accepted | Guided assistant pipeline for small local models (the tracker's "ADR 0002"; shares its number with the ComfyUI image record) |
 | [0003](0003-runtime-plugin-model.md) | Proposed | Runtime plugin model: defer; external processes over JSON-RPC preferred over WASM |
+| [0004](0004-guided-assistant-pipeline.md) | Accepted | Guided assistant pipeline for small local models |
 
 ## Template
 

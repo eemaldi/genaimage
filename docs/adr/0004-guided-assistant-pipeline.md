@@ -1,4 +1,4 @@
-# ADR 0002: Guided assistant pipeline for small local models
+# ADR 0004: Guided assistant pipeline for small local models
 
 - **Status:** Accepted
 - **Date:** 2026-12-04
@@ -9,10 +9,6 @@
   [#199](https://github.com/eemaldi/genaimage/issues/199) and
   [#200](https://github.com/eemaldi/genaimage/issues/200); nothing in this
   record is implemented yet unless it says "existing".
-
-> Numbering note: the issue tracker calls this record "ADR 0002". The directory
-> already holds [0002-comfyui-image.md](0002-comfyui-image.md); the two have
-> different file names and this one is referred to by its title and file name.
 
 ## Context
 
@@ -576,11 +572,11 @@ are sent as an `edit` decision with replacement `arguments`, which the existing
 protocol re-previews.
 
 **Tests.** `crates/genaimage-server/tests/assistant_scenarios.rs` and the fake LLM:
-(1) `flann_description_reaches_a_compact_card`: a fixture description
-(`tests/fixtures/flann-description.en.txt`, written from the ten mandatory
-elements of the trial: build, hair, eyes, earrings, gambeson, trousers, knee
-guards, shoes, chainmail and maul, plus palette names, style and things to
-avoid) through `extract` and `create_character`; the card lists the mandatory
+(1) `flann_description_reaches_a_compact_card`: the canonical Flann description
+(`tests/fixtures/flann-description.en.txt`, copied verbatim from the description
+in `docs/trials/protocol.md` (#195), not written from the element names; its ten
+mandatory elements are build, hair, eyes, earrings, gambeson, trousers, knee
+guards, shoes, chainmail and maul) through `extract` and `create_character`; the card lists the mandatory
 elements, palette names and avoid items, and the saved spec equals the confirmed
 card. (2) Zero elements for a 200-character description: `NoElements`, no card,
 nothing written. (3) Core unit tests for `avoid` validation and byte-identical
@@ -885,7 +881,8 @@ next to the user's own words. The `step` events drive the working indicator
 (#200's component).
 
 **Tests** (`assistant_scenarios.rs`, fake LLM, fake ComfyUI): (1) the Flann
-description in Italian reaches the spec card on the first user message; two
+description in Italian (a faithful translation of the canonical description,
+`tests/fixtures/flann-description.it.txt`) reaches the spec card on the first user message; two
 confirmations later exactly four runs exist, pinned to the reviewed workflow
 revision and keyed by the confirmation ID; the replies are Italian; at most three
 user turns (one message, two decisions). (2) Two installed checkpoints: a
@@ -1034,6 +1031,6 @@ card, failure notes, the working indicator and corrections.
   a non-thinking mode on the native API); the claim phrase table covers few
   languages (rule 1 covers the trial's failure in any language).
 - Not decided here and not implemented: model recommendations (#202, #206),
-  remote LLM providers (ADR 0003, #208), spec review of the generated images in
+  remote LLM providers (ADR 0005, #208), spec review of the generated images in
   chat, sketch and inpaint flows in guided mode, translating the interface, and a
   remembered default checkpoint across conversations.

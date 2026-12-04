@@ -1,7 +1,7 @@
 # Harness architecture
 
 [ADR 0001](adr/0001-target-architecture.md) records the accepted target
-direction, and [ADR 0002](adr/0002-guided-assistant-pipeline.md) the guided
+direction, and [ADR 0004](adr/0004-guided-assistant-pipeline.md) the guided
 assistant pipeline for small local models. This document distinguishes that target from the implementation
 available today; planned components and budgets are not yet guarantees.
 
@@ -429,7 +429,7 @@ are never shortened and are instead omitted with a note when necessary.
 
 ### Guided assistant pipeline (planned)
 
-[ADR 0002](adr/0002-guided-assistant-pipeline.md) decides how the chat reaches a
+[ADR 0004](adr/0004-guided-assistant-pipeline.md) decides how the chat reaches a
 confirmed batch with a small local model, and is **not yet implemented**
 ([#197](https://github.com/eemaldi/genaimage/issues/197),
 [#198](https://github.com/eemaldi/genaimage/issues/198),
@@ -1160,7 +1160,7 @@ behind. The
 disagree with the provider. The alternatives were left out for now: a smaller
 tool set per phase changes which tools the model can see mid-conversation, and
 compacting history would rewrite what the user said; both were left out, and
-[ADR 0002](adr/0002-guided-assistant-pipeline.md) instead takes the structural
+[ADR 0004](adr/0004-guided-assistant-pipeline.md) instead takes the structural
 choices away from the model in guided mode (not yet implemented).
 
 Core vision review sends the verified output bytes and recorded run parameters

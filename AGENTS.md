@@ -46,7 +46,7 @@ ComfyUI image generation, assisted by local LLMs. Read
 - Keep generation choices explicit and inspectable. Never silently substitute a
   model, node, seed, image, prompt or setting; never represent a failed or
   unknown operation as a successful run.
-- [ADR 0002](docs/adr/0002-guided-assistant-pipeline.md) decides the guided
+- [ADR 0004](docs/adr/0004-guided-assistant-pipeline.md) decides the guided
   assistant pipeline for small local models (planned, not yet implemented:
   #197–#200). The LLM only reads the user's message into a structured spec and
   words the prompt; the harness chooses workflow, layout, checkpoint and seeds
