@@ -779,14 +779,24 @@ it.each([
   },
 );
 
-it('shows the diff against the source run, and the carried image inputs', () => {
+const uploadId = `sha256:${'ab'.repeat(32)}`;
+const uploadRecord = {
+  upload_id: uploadId,
+  sha256: 'ab'.repeat(32),
+  byte_size: 12,
+  media_type: 'image/png',
+  original_filename: 'knight-pose.png',
+};
+
+it('shows the diff against the source run, and the carried image inputs', async () => {
+  vi.spyOn(api, 'getUpload').mockResolvedValue(uploadRecord);
   const text = submitPreviewText.replace(
     '"issues":[]',
     `"source_run":{"run_id":"run-source"},
      "diff":[{"parameter":"strength","before":2.0,"after":3.5,"source":"user"},
              {"parameter":"seed","before":9007199254740993,"after":18446744073709551615,"source":"user"}],
      "character_source":"source_run","character_change":null,
-     "carried_image_inputs":[{"parameter":"reference","value":"sha256:img"}],
+     "carried_image_inputs":[{"parameter":"reference","value":"${uploadId}"}],
      "issues":[]`,
   );
   render(ConfirmationCard, {
@@ -804,9 +814,81 @@ it('shows the diff against the source run, and the carried image inputs', () => 
   expect(screen.getByText('3.5')).toBeTruthy();
   expect(screen.getByText('18446744073709551615')).toBeTruthy();
   expect(
-    screen.getByText(
-      /carried unchanged from the source run: reference sha256:img/,
-    ),
+    screen.getByText(/carried unchanged from the source run/),
   ).toBeTruthy();
+  expect(await screen.findByText('knight-pose.png')).toBeTruthy();
+  const image = screen.getByRole('img', {
+    name: 'Attached image knight-pose.png',
+  });
+  expect(image.getAttribute('src')).toBe(
+    `/api/v1/uploads/${encodeURIComponent(uploadId)}/content`,
+  );
+  expect(screen.getByText(uploadId)).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Run with changes' })).toBeTruthy();
+});
+
+it('names an attached reference by its stored file name and keeps the id visible', async () => {
+  vi.spyOn(api, 'getUpload').mockResolvedValue(uploadRecord);
+  render(ConfirmationCard, {
+    confirmation: confirmation({
+      tool: 'attach_reference',
+      arguments: { upload_id: uploadId, role: 'face' },
+      preview: {
+        headline: 'Attach a face reference',
+        character_name: 'Mira',
+        upload: { upload_id: uploadId, media_type: 'image/png' },
+        role: 'face',
+      },
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(await screen.findByText('knight-pose.png')).toBeTruthy();
+  expect(screen.getByRole('img', { name: /knight-pose\.png/ })).toBeTruthy();
+  expect(screen.getAllByText(uploadId).length).toBeGreaterThan(0);
+});
+
+it('falls back to the bare id, without a thumbnail, when the server cannot name the upload', async () => {
+  const lookup = vi
+    .spyOn(api, 'getUpload')
+    .mockRejectedValue(new Error('not found'));
+  render(ConfirmationCard, {
+    confirmation: confirmation({
+      tool: 'attach_reference',
+      arguments: { upload_id: `sha256:${'cd'.repeat(32)}`, role: 'face' },
+      preview: {
+        character_name: 'Mira',
+        upload: {
+          upload_id: `sha256:${'cd'.repeat(32)}`,
+          media_type: 'image/png',
+        },
+        role: 'face',
+      },
+    }),
+    conversationId: 'conversation-1',
+  });
+  await waitFor(() => expect(lookup).toHaveBeenCalled());
+  expect(
+    screen.getAllByText(`sha256:${'cd'.repeat(32)}`).length,
+  ).toBeGreaterThan(0);
+  expect(screen.queryByRole('img')).toBeNull();
+});
+
+it('shows the attached image again after a reload, from the persisted result', async () => {
+  vi.spyOn(api, 'getUpload').mockResolvedValue(uploadRecord);
+  render(ConfirmationCard, {
+    confirmation: confirmation({
+      tool: 'attach_reference',
+      status: 'succeeded',
+      preview: undefined,
+      invocation_result: {
+        reference_id: 'ref-1',
+        upload_id: uploadId,
+        role: 'face',
+        character_id: 'c1',
+      },
+    }),
+    conversationId: 'conversation-1',
+  });
+  expect(await screen.findByText('knight-pose.png')).toBeTruthy();
+  expect(screen.getByRole('img', { name: /knight-pose\.png/ })).toBeTruthy();
 });

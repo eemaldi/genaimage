@@ -1,6 +1,8 @@
 <script lang="ts">
   import { formatExactJson } from '../api/client';
+  import { showAdvanced } from '../ui/advanced';
   import type { ToolCall } from './model';
+  import { callSummary } from './tool-summary';
 
   let {
     toolCall,
@@ -21,10 +23,18 @@
   });
 </script>
 
-<details class="tool-card" data-conversation-id={conversationId}>
+<details
+  class:simple={!$showAdvanced}
+  class="tool-card"
+  data-conversation-id={conversationId}
+>
   <summary>
-    <span class="eyebrow">Tool call</span>
-    <strong>{toolCall.name}</strong>
+    {#if $showAdvanced}
+      <span class="eyebrow">Tool call</span>
+      <strong>{toolCall.name}</strong>
+    {:else}
+      <span class="human">{callSummary(toolCall.name)}</span>
+    {/if}
   </summary>
   <div class="tool-body">
     <p class="label">Arguments (exact JSON)</p>
@@ -57,6 +67,17 @@
   .eyebrow {
     text-transform: uppercase;
     letter-spacing: 0.05em;
+  }
+  .simple {
+    background: none;
+    border-style: dashed;
+  }
+  .human {
+    color: var(--muted);
+    font-size: var(--text-small);
+  }
+  .simple summary {
+    padding: var(--space-2) var(--space-3);
   }
   .tool-body {
     display: grid;

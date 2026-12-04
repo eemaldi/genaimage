@@ -43,8 +43,7 @@
   }
 </script>
 
-<fieldset {disabled}>
-  <legend>Summary</legend>
+<fieldset class="bare" {disabled}>
   <Input
     label="Summary"
     bind:value={draft.summary}
@@ -182,8 +181,7 @@
   </div>
 </fieldset>
 
-<fieldset {disabled}>
-  <legend>Style notes</legend>
+<fieldset class="bare" {disabled}>
   <Input
     label="Style notes"
     bind:value={draft.style_notes}
@@ -205,6 +203,10 @@
   }
   fieldset :global(.ui-field) {
     width: 100%;
+  }
+  .bare {
+    border: 0;
+    padding: 0;
   }
   .item {
     width: 100%;

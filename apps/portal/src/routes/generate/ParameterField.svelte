@@ -8,7 +8,10 @@
   import Slider from '../../lib/ui/Slider.svelte';
   import PromptAssist from '../../lib/prompt-assist/PromptAssist.svelte';
   import TemplateAction from '../../lib/templates/TemplateAction.svelte';
+  import CheckpointField from './CheckpointField.svelte';
   import ImageField from './ImageField.svelte';
+  import type { InstalledCheckpoints } from './checkpoints';
+  import type { Problem } from '../../lib/ui/ProblemDetails.svelte';
   import {
     bindingError,
     numericDraft,
@@ -36,6 +39,7 @@
     workflowId,
     positivePrompt,
     preview = false,
+    checkpoint,
   }: {
     id: string;
     sharedDefault: boolean;
@@ -51,6 +55,11 @@
     workflowId: string;
     positivePrompt?: string;
     preview?: boolean;
+    checkpoint?: {
+      installed?: InstalledCheckpoints;
+      problem?: Problem;
+      retry: () => void;
+    };
   } = $props();
 
   let preserveMultiline = $state(
@@ -212,6 +221,19 @@
     {#if error}<p class="random-error" id={`${id}-random-error`}>
         {error}
       </p>{/if}
+  {:else if checkpoint && parameter.kind === 'string' && !preview}
+    <CheckpointField
+      {id}
+      label={name}
+      {hint}
+      {error}
+      required={needed}
+      value={typeof field.value === 'string' ? field.value : undefined}
+      installed={checkpoint.installed}
+      problem={checkpoint.problem}
+      retry={checkpoint.retry}
+      change={edit}
+    />
   {:else if parameter.kind === 'image_upload' && preview}
     <p>
       {name}: an image is chosen on the Generate form. Uploads are not available

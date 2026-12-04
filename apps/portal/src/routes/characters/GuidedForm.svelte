@@ -522,15 +522,6 @@
     {#if workflowProblem}<ProblemDetails problem={workflowProblem} />{/if}
     {#if !workflow && !workflowProblem}<p role="status">Loading workflow…</p>
     {:else if workflow}
-      {#if layouts.length}
-        <Select
-          label="Layout"
-          bind:value={preset}
-          options={layouts.map(({ value, label }) => ({ value, label }))}
-          hint={layouts.find(({ value }) => value === preset)?.description}
-        />
-      {/if}
-
       {#if workflow.checkpoint_parameter}
         <Select
           label="Checkpoint"
@@ -560,17 +551,20 @@
                 hint="Suggested because it lists this exact checkpoint."
               />
               {#if profile}
-                {#if profile.note}<p>{profile.note}</p>{/if}
-                <p>
-                  Sets {Object.entries(profile.values)
-                    .map(([key, value]) => `${key} ${display(value)}`)
-                    .join(', ')}. You can still change these under Advanced.
-                </p>
-                {#if profile.ignored?.length}<p>
-                    Not defined by this workflow, so not applied: {profile.ignored.join(
-                      ', ',
-                    )}.
-                  </p>{/if}
+                <details>
+                  <summary>What “{profile.label}” sets</summary>
+                  {#if profile.note}<p>{profile.note}</p>{/if}
+                  <p>
+                    Sets {Object.entries(profile.values)
+                      .map(([key, value]) => `${key} ${display(value)}`)
+                      .join(', ')}. You can still change these under Advanced.
+                  </p>
+                  {#if profile.ignored?.length}<p>
+                      Not defined by this workflow, so not applied: {profile.ignored.join(
+                        ', ',
+                      )}.
+                    </p>{/if}
+                </details>
               {/if}
             {:else}
               <p>
@@ -580,20 +574,6 @@
             {/if}
           </div>
         {/if}
-      {/if}
-
-      {#if spec.views?.length && workflowId !== 'character-turnaround'}
-        <Select
-          label="View"
-          bind:value={view}
-          options={[
-            { value: '', label: 'Template default' },
-            ...spec.views.map((value) => ({
-              value,
-              label: viewLabel(value),
-            })),
-          ]}
-        />
       {/if}
 
       {#each imageParameters as [name, parameter] (name)}
@@ -654,6 +634,45 @@
         >
         {#if promptProblem}<ProblemDetails problem={promptProblem} />{/if}
       </div>
+
+      {#if layouts.length || (spec.views?.length && workflowId !== 'character-turnaround')}
+        <details>
+          <summary
+            >Layout and view{preset || view
+              ? ` (${[
+                  preset &&
+                    (layouts.find(({ value }) => value === preset)?.label ??
+                      preset),
+                  view && viewLabel(view),
+                ]
+                  .filter(Boolean)
+                  .join(', ')})`
+              : ''}</summary
+          >
+          {#if layouts.length}
+            <Select
+              label="Layout"
+              bind:value={preset}
+              options={layouts.map(({ value, label }) => ({ value, label }))}
+              hint={layouts.find(({ value }) => value === preset)?.description}
+            />
+          {/if}
+
+          {#if spec.views?.length && workflowId !== 'character-turnaround'}
+            <Select
+              label="View"
+              bind:value={view}
+              options={[
+                { value: '', label: 'Template default' },
+                ...spec.views.map((value) => ({
+                  value,
+                  label: viewLabel(value),
+                })),
+              ]}
+            />
+          {/if}
+        </details>
+      {/if}
 
       <AdvancedToggle />
       <details bind:open={advancedOpen}>

@@ -427,7 +427,7 @@ test('cancelling a new link does not truncate forward history', async () => {
   await fireEvent.input(screen.getByLabelText('LLM URL'), {
     target: { value: 'http://localhost:1234' },
   });
-  await userEvent.click(screen.getByRole('link', { name: 'Assistant' }));
+  await userEvent.click(screen.getByRole('link', { name: 'Chat' }));
   expect(location.hash).toBe('#/settings');
   history.forward();
   await screen.findByRole('heading', { name: 'Gallery' });
@@ -573,7 +573,7 @@ test('blocks navigation while saving', async () => {
     target: { value: 'http://localhost:1234' },
   });
   await userEvent.click(screen.getByRole('button', { name: 'Save settings' }));
-  await userEvent.click(screen.getByRole('link', { name: 'Assistant' }));
+  await userEvent.click(screen.getByRole('link', { name: 'Chat' }));
   await waitFor(() =>
     expect(alert).toHaveBeenCalledWith(
       expect.stringContaining('save is in progress'),

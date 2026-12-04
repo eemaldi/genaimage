@@ -16,6 +16,7 @@
   let { query }: { query: URLSearchParams } = $props();
   let id = $derived(query.get('workflow') ?? '');
   let picked = $state('');
+  let retries = $state(0);
   let reload = $state.raw<{
     queryKey: string;
     query?: URLSearchParams;
@@ -40,6 +41,7 @@
     };
   }
   let request = $derived.by(() => {
+    void retries;
     const controller = new AbortController();
     const promise = id
       ? loadWorkflow(id, controller.signal, replacement?.attempt)
@@ -168,7 +170,7 @@
     {#if replacement}<Button
         onclick={() => reloadWorkflow(replacement!.problem, replacement!.query)}
         >Retry loading workflow</Button
-      >{/if}
+      >{:else}<Button onclick={() => retries++}>Try again</Button>{/if}
   {/await}
 {/snippet}
 

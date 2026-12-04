@@ -33,8 +33,12 @@ it('renders the current route and responds to hash changes', async () => {
   window.location.hash = '#/assistant';
   await waitFor(() =>
     expect(
-      screen.getByRole('heading', { name: 'Assistant', level: 1 }),
+      screen.getByRole('heading', { name: 'Chat', level: 1 }),
     ).toBeTruthy(),
+  );
+  expect(screen.queryByRole('button', { name: 'Assistant chat' })).toBeNull();
+  expect(screen.queryAllByRole('heading', { name: 'Assistant' })).toHaveLength(
+    0,
   );
   window.location.hash = '#/missing';
   await waitFor(() =>
@@ -51,7 +55,9 @@ it('identifies the current section, preserves the hash on skip, and moves focus 
   expect(
     screen.getByRole('link', { name: 'Workflows', current: 'location' }),
   ).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Assistant' })).toBeTruthy();
+  expect(screen.getAllByRole('link', { name: 'Chat' })).toHaveLength(1);
+  expect(screen.queryByRole('link', { name: 'Assistant' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Assistant chat' })).toBeTruthy();
   await user.tab();
   expect(document.activeElement).toBe(
     screen.getByRole('link', { name: 'Skip to main content' }),
@@ -120,7 +126,7 @@ it.each(['hidden', 'unfocusable'])(
     await user.keyboard('?');
     const help = screen.getByRole('dialog', { name: 'Keyboard shortcuts' });
     window.location.hash = '#/';
-    await screen.findByRole('heading', { name: 'Assistant', level: 1 });
+    await screen.findByRole('heading', { name: 'Chat', level: 1 });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(help.contains(document.activeElement)).toBe(true);
     // jsdom does not apply the responsive navigation rule in this suite.

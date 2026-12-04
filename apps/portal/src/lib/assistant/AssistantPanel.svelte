@@ -18,6 +18,8 @@
   import Markdown from './Markdown.svelte';
   import ToolCallCard from './ToolCallCard.svelte';
   import ToolResultCard from './ToolResultCard.svelte';
+  import { explainError } from './errors';
+  import { showAdvanced } from '../ui/advanced';
   import { messageItems, type Conversation, type MessageItem } from './model';
 
   let {
@@ -49,6 +51,9 @@
   let problem = $state<Problem>();
   let streamNotice = $state('');
   let announcement = $state('');
+  let renaming = $state(false);
+  let renameDraft = $state('');
+  let renameProblem = $state<Problem>();
   let deleteOpen = $state(false);
   let pendingDelete = $state<Conversation>();
   type Attachment = {
@@ -63,10 +68,25 @@
   let fileInput: HTMLInputElement;
   let attachController: AbortController | undefined;
   const conversationKey = 'genaimage.assistant.conversation';
+  const defaultTitle = 'New conversation';
   let generation = 0;
   let streamController: AbortController | undefined;
   let lifecycle = new AbortController();
 
+  const resultsByCall = $derived(
+    new Map(
+      items.flatMap((item) =>
+        item.kind === 'tool_result' ? [[item.toolCallId, item]] : [],
+      ),
+    ),
+  );
+  const callsById = $derived(
+    new Map(
+      items.flatMap((item) =>
+        item.kind === 'tool_call' ? [[item.toolCall.id, item.toolCall]] : [],
+      ),
+    ),
+  );
   const selected = $derived(conversations.find(({ id }) => id === selectedId));
   const busy = $derived(streamPending || createPending || detailLoading);
   const sendDisabled = $derived(
@@ -279,6 +299,7 @@
       clearAttachments();
     }
     saveConversation(id);
+    renaming = false;
     generation++;
     streamController?.abort();
     streamController = undefined;
@@ -345,11 +366,27 @@
         candidate.notice = recovery.notice;
       }
       const persistedIds = new Set(persisted.map(({ id }) => id));
+      const persistedCalls = new Set(
+        persisted.flatMap((item) =>
+          item.kind === 'tool_call' ? [item.toolCall.id] : [],
+        ),
+      );
+      const persistedResults = new Set(
+        persisted.flatMap((item) =>
+          item.kind === 'tool_result' ? [item.toolCallId] : [],
+        ),
+      );
       const transient = items.filter(
         (item) =>
           item.conversationId === id &&
           item.kind !== 'message' &&
-          !persistedIds.has(item.id),
+          !persistedIds.has(item.id) &&
+          !(
+            item.kind === 'tool_call' && persistedCalls.has(item.toolCall.id)
+          ) &&
+          !(
+            item.kind === 'tool_result' && persistedResults.has(item.toolCallId)
+          ),
       );
       items = [...persisted, ...transient];
       await scrollTranscript();
@@ -374,7 +411,7 @@
     problem = undefined;
     try {
       const conversation = await api.createAssistantConversation({
-        title: 'New conversation',
+        title: defaultTitle,
       });
       conversations = [conversation, ...conversations];
       await selectConversation(conversation.id);
@@ -388,6 +425,50 @@
       }
     } finally {
       createPending = false;
+    }
+  }
+
+  function replaceTitle(id: string, title: string) {
+    conversations = conversations.map((item) =>
+      item.id === id ? { ...item, title } : item,
+    );
+  }
+
+  async function refreshTitle(id: string) {
+    if (conversations.find((item) => item.id === id)?.title !== defaultTitle)
+      return;
+    try {
+      const { title } = await api.getAssistantConversation(id, 1, {
+        signal: lifecycle.signal,
+      });
+      replaceTitle(id, title);
+    } catch {
+      /* The list keeps the placeholder until the next reload. */
+    }
+  }
+
+  function startRename() {
+    if (!selected) return;
+    renameDraft = selected.title;
+    renameProblem = undefined;
+    renaming = true;
+    void tick().then(() =>
+      root.querySelector<HTMLInputElement>('#rename-conversation')?.select(),
+    );
+  }
+
+  async function saveRename(event: SubmitEvent) {
+    event.preventDefault();
+    const id = selectedId;
+    const title = renameDraft.trim();
+    if (!id || !title) return;
+    try {
+      const renamed = await api.renameAssistantConversation(id, title);
+      replaceTitle(id, renamed.title);
+      renaming = false;
+      announcement = 'Conversation renamed.';
+    } catch (error) {
+      renameProblem = asProblem(error, 'Could not rename the conversation');
     }
   }
 
@@ -599,6 +680,7 @@
         }
       }
     } finally {
+      if (accepted) void refreshTitle(conversationId);
       if (current === generation && conversationId === selectedId) {
         streamPending = false;
         cancelled ||= controller.signal.aborted;
@@ -658,6 +740,7 @@
           item.status === 'awaiting_confirmation',
       );
     streamPending = true;
+    streamNotice = '';
     try {
       for await (const frame of stream) {
         if (conversationId !== selectedId || lifecycle.signal.aborted) break;
@@ -770,6 +853,17 @@
 
 <svelte:window onkeydown={panelKeydown} />
 
+{#snippet errorNote(raw: string)}
+  {@const explained = explainError(raw)}
+  <p class="message-state error-text">{explained.text}</p>
+  {#if explained.raw}
+    <details class="message-state">
+      <summary>Message from the model server</summary>
+      <code>{explained.raw}</code>
+    </details>
+  {/if}
+{/snippet}
+
 <section
   class:assistant-dock={presentation === 'dock'}
   class:dock-left={presentation === 'dock' && side === 'left'}
@@ -779,11 +873,45 @@
   bind:this={root}
 >
   <header class="assistant-header">
-    <div>
-      <h2>Assistant</h2>
-      {#if selected}<p>{selected.title}</p>{/if}
+    <div class="assistant-title">
+      {#if presentation === 'dock'}
+        <h2>Assistant</h2>
+        {#if selected}<p>{selected.title}</p>{/if}
+      {:else if renaming}
+        <form class="rename" onsubmit={saveRename}>
+          <label class="visually-hidden" for="rename-conversation"
+            >Conversation title</label
+          >
+          <input
+            id="rename-conversation"
+            class="ui-control"
+            maxlength="120"
+            bind:value={renameDraft}
+            onkeydown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                renaming = false;
+              }
+            }}
+          />
+          <Button type="submit" variant="primary" disabled={!renameDraft.trim()}
+            >Save</Button
+          >
+          <Button onclick={() => (renaming = false)}>Cancel</Button>
+        </form>
+        {#if renameProblem}<ProblemDetails problem={renameProblem} />{/if}
+      {:else}
+        <h2>{selected?.title ?? 'New chat'}</h2>
+      {/if}
     </div>
     <div class="assistant-header-actions">
+      {#if selected && !renaming && presentation === 'full'}
+        <Button
+          aria-label={`Rename ${selected.title}`}
+          disabled={busy}
+          onclick={startRename}>Rename</Button
+        >
+      {/if}
       {#if presentation === 'dock' && setSide}
         <Button
           aria-label={`Dock assistant on the ${side === 'right' ? 'left' : 'right'}`}
@@ -850,7 +978,7 @@
           class:waiting={streamNotice.startsWith('Waiting')}
           class="stream-notice"
         >
-          {streamNotice}
+          {explainError(streamNotice).text}
         </p>{/if}
       <div
         class="transcript"
@@ -859,11 +987,13 @@
       >
         {#if detailLoading}<p role="status">Loading conversation…</p>{/if}
         {#if !selectedId && !listLoading}
-          <p>Select or create a conversation to begin.</p>
+          <p>Type a message below to start a conversation.</p>
         {/if}
         {#each items as item (item.id)}
           {#if item.conversationId === selectedId}
-            {#if item.kind === 'message'}
+            {#if item.kind === 'message' && item.role === 'assistant' && !item.text && !item.error && !item.notice && item.status === 'complete'}
+              <!-- A turn that only called tools has no words to show. -->
+            {:else if item.kind === 'message'}
               <article
                 class:assistant-message={item.role === 'assistant'}
                 class:user-message={item.role === 'user'}
@@ -882,7 +1012,7 @@
                     aria-hidden="true">…</span
                   >{/if}
                 {#if item.error}
-                  <p class="message-state error-text">{item.error}</p>
+                  {@render errorNote(item.error)}
                 {:else if item.status === 'failed' || item.status === 'cancelled'}
                   <p class="message-state error-text">
                     The reply did not complete.
@@ -893,10 +1023,12 @@
                 {#if item.notice}<p class="message-state">{item.notice}</p>{/if}
               </article>
             {:else if item.kind === 'tool_call'}
-              <ToolCallCard
-                toolCall={item.toolCall}
-                conversationId={item.conversationId}
-              />
+              {#if $showAdvanced || !resultsByCall.has(item.toolCall.id)}
+                <ToolCallCard
+                  toolCall={item.toolCall}
+                  conversationId={item.conversationId}
+                />
+              {/if}
             {:else if item.kind === 'tool_result'}
               <ToolResultCard
                 tool={item.tool}
@@ -905,6 +1037,7 @@
                 toolCallId={item.toolCallId}
                 result={item.result}
                 error={item.error}
+                callArguments={callsById.get(item.toolCallId)?.arguments}
               />
             {:else}
               <ConfirmationCard
@@ -994,6 +1127,7 @@
 <style>
   .assistant-panel {
     display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
     min-inline-size: 0;
     background: var(--surface);
     border: 1px solid var(--border);
@@ -1029,6 +1163,14 @@
   .assistant-header p {
     color: var(--muted);
     font-size: var(--text-small);
+  }
+  .rename {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .rename input {
+    flex: 1 1 12rem;
   }
   .assistant-header-actions,
   .composer-actions,
@@ -1081,8 +1223,8 @@
     cursor: pointer;
   }
   .assistant-chat {
-    display: grid;
-    grid-template-rows: auto minmax(8rem, 1fr) auto;
+    display: flex;
+    flex-direction: column;
     min-block-size: 0;
     gap: var(--space-3);
     padding: var(--space-3);
@@ -1097,6 +1239,7 @@
     background: var(--subtle);
   }
   .transcript {
+    flex: 1 1 auto;
     display: grid;
     align-content: start;
     gap: var(--space-3);

@@ -585,7 +585,133 @@ describe('assistant extension items', () => {
     const user = userEvent.setup();
     await user.type(await startWithSelection(), 'Run it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
-    expect(await screen.findByText('Tool call')).toBeTruthy();
+    expect(await screen.findByText('Submitting a run…')).toBeTruthy();
     expect(await screen.findByText('Run confirmation')).toBeTruthy();
+  });
+});
+
+describe('conversation titles and error copy', () => {
+  const finished = {
+    event: 'done',
+    data: {
+      conversation_id: 'one',
+      user_message_id: 'u',
+      message_id: 'a',
+      model: 'local',
+      status: 'complete' as const,
+    },
+  };
+
+  it('shows the title the server derived from the first message', async () => {
+    vi.spyOn(api, 'listAssistantConversations').mockResolvedValue({
+      conversations: [conversation('one', 'New conversation')],
+      next_cursor: null,
+    });
+    let derived = 'New conversation';
+    vi.spyOn(api, 'getAssistantConversation').mockImplementation(
+      async (id) => ({
+        ...detail(id),
+        title: derived,
+      }),
+    );
+    vi.spyOn(api, 'sendAssistantMessage').mockImplementation(async () => {
+      derived = 'A moody lighthouse keeper';
+      return (async function* () {
+        yield finished;
+      })();
+    });
+    const user = userEvent.setup();
+    render(AssistantPanel, { presentation: 'full' });
+    await screen.findByRole('button', { name: 'New conversation' });
+    await waitFor(() =>
+      expect(screen.getByLabelText('Message').hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+    await user.type(screen.getByLabelText('Message'), 'Draw a keeper');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(
+      await screen.findByRole('button', { name: 'A moody lighthouse keeper' }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('heading', { name: 'A moody lighthouse keeper' }),
+    ).toBeTruthy();
+  });
+
+  it('renames the selected conversation through the server', async () => {
+    const rename = vi
+      .spyOn(api, 'renameAssistantConversation')
+      .mockResolvedValue(conversation('one', 'Knight sheet'));
+    const user = userEvent.setup();
+    render(AssistantPanel, { presentation: 'full' });
+    await screen.findByRole('button', { name: 'one' });
+    await user.click(await screen.findByRole('button', { name: 'Rename one' }));
+    const field = screen.getByLabelText('Conversation title');
+    await user.clear(field);
+    await user.type(field, '  Knight sheet ');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(rename).toHaveBeenCalledWith('one', 'Knight sheet');
+    expect(
+      await screen.findByRole('heading', { name: 'Knight sheet' }),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Knight sheet' })).toBeTruthy();
+  });
+
+  it('explains a context-window failure and keeps the provider message expandable', async () => {
+    const raw = 'request exceeds the available context size (4096 tokens)';
+    vi.spyOn(api, 'sendAssistantMessage').mockResolvedValue(
+      (async function* () {
+        yield {
+          event: 'error',
+          data: {
+            conversation_id: 'one',
+            user_message_id: 'u',
+            message_id: 'a',
+            model: 'local',
+            status: 'failed' as const,
+            error: raw,
+          },
+        };
+      })(),
+    );
+    const user = userEvent.setup();
+    await user.type(await startWithSelection(), 'Hi');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(
+      (await screen.findAllByText(/no longer fits the text model’s context/))
+        .length,
+    ).toBeGreaterThan(0);
+    const detail = screen.getByText('Message from the model server');
+    expect(detail.closest('details')?.textContent).toContain(raw);
+  });
+
+  it('shows no empty assistant box for a turn that only called tools', async () => {
+    vi.spyOn(api, 'getAssistantConversation').mockImplementation(
+      async (id) => ({
+        ...detail(id),
+        messages: [
+          {
+            id: 'm1',
+            conversation_id: id,
+            seq: 1,
+            role: 'assistant',
+            content: {
+              assistant: {
+                text: '',
+                tool_calls: [
+                  { id: 't1', name: 'list_workflows', arguments: {} },
+                ],
+              },
+            },
+            status: 'complete',
+            model: 'local',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ] as never,
+      }),
+    );
+    render(AssistantPanel, { presentation: 'full' });
+    expect(await screen.findByText('Looking up the workflows…')).toBeTruthy();
+    expect(screen.queryByText('Assistant', { selector: 'p' })).toBeNull();
   });
 });

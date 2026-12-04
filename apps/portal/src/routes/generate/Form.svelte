@@ -26,6 +26,11 @@
   import Select from '../../lib/ui/Select.svelte';
   import ParameterField from './ParameterField.svelte';
   import {
+    installedCheckpoints,
+    notInstalledError,
+    type InstalledCheckpoints,
+  } from './checkpoints';
+  import {
     bindingError,
     initialField,
     isNegativePromptParameter,
@@ -156,6 +161,33 @@
       // The upload endpoint still enforces the limit and returns problem details.
     }
   }
+
+  let installed = $state.raw<InstalledCheckpoints>();
+  let installedProblem = $state<Problem>();
+  let installedLoad: AbortController | undefined;
+  onDestroy(() => installedLoad?.abort());
+
+  async function loadInstalled() {
+    installedLoad?.abort();
+    const controller = (installedLoad = new AbortController());
+    installed = undefined;
+    installedProblem = undefined;
+    try {
+      const response = await api.checkpoints({ signal: controller.signal });
+      if (!controller.signal.aborted)
+        installed = installedCheckpoints(response);
+    } catch (failure) {
+      if (!controller.signal.aborted)
+        installedProblem = problem(
+          failure,
+          'Could not list the installed checkpoints',
+        );
+    }
+  }
+
+  $effect(() => {
+    if (workflow.checkpoint_parameter) untrack(() => void loadInstalled());
+  });
 
   function invalidateReview() {
     validation?.abort();
@@ -428,6 +460,12 @@
     if (uploadErrors.has(name)) return uploadErrors.get(name);
     if (field.seedMode === 'random') return undefined;
     const parameter = workflow.parameters[name];
+    if (name === workflow.checkpoint_parameter) {
+      if (installedProblem && field.value !== undefined)
+        return 'The installed checkpoints could not be listed, so this name cannot be confirmed.';
+      const missing = notInstalledError(installed, field.value);
+      if (missing) return missing;
+    }
     if (
       field.value === undefined &&
       field.draft === undefined &&
@@ -801,6 +839,9 @@
               uploadStatus={(message) => uploadStatus(name, message)}
               workflowId={workflow.id}
               positivePrompt={positivePromptFor(name)}
+              checkpoint={name === workflow.checkpoint_parameter
+                ? { installed, problem: installedProblem, retry: loadInstalled }
+                : undefined}
             />
           {/each}
         </fieldset>

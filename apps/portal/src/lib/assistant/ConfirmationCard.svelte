@@ -30,6 +30,7 @@
     type RunPins,
   } from './card-utils';
   import type { Confirmation } from './model';
+  import UploadValue from './UploadValue.svelte';
 
   let {
     confirmation,
@@ -98,6 +99,11 @@
   const written = $derived(
     compact
       ? compactSuccess(confirmation.tool, invocationResult, preview)
+      : undefined,
+  );
+  const writtenUpload = $derived(
+    confirmation.tool === 'attach_reference'
+      ? asRecord(invocationResult)?.upload_id
       : undefined,
   );
   const isCancel = $derived(confirmation.tool === 'cancel_run');
@@ -570,6 +576,7 @@
     {:else if status === 'succeeded' && compact}
       {#if written}
         <p class="success" role="status">{written}</p>
+        {#if writtenUpload}<p><UploadValue value={writtenUpload} /></p>{/if}
       {:else}
         <p role="status">
           The backend marked the invocation succeeded, but the result does not
@@ -723,7 +730,10 @@
           {#each rerun.diff as row (row.parameter)}
             <dt>{row.parameter}</dt>
             <dd>
-              <code>{row.before}</code> → <code>{row.after}</code>
+              <UploadValue value={row.before} json={false} /> → <UploadValue
+                value={row.after}
+                json={false}
+              />
               {#if row.source}<span class="source">{row.source}</span>{/if}
             </dd>
           {/each}
@@ -737,10 +747,13 @@
         {#if rerun.carriedImages.length}
           <p class="note">
             Image inputs carried unchanged from the source run:
-            {rerun.carriedImages
-              .map((image) => `${image.parameter} ${image.value}`)
-              .join(', ')}
           </p>
+          <dl class="parameters">
+            {#each rerun.carriedImages as image (image.parameter)}
+              <dt>{image.parameter}</dt>
+              <dd><UploadValue value={image.value} json={false} /></dd>
+            {/each}
+          </dl>
         {/if}
       {/if}
       <dl class="pinned">
@@ -759,7 +772,7 @@
             {#each pins.effective as row (row.parameter)}
               <dt>{row.parameter}</dt>
               <dd>
-                <code>{formatExactJson(row.value, 0)}</code>
+                <UploadValue value={row.value} />
                 <span class="source"
                   >{sourceLabel(row.source, row.profile)}</span
                 >
@@ -772,7 +785,7 @@
               {#each pins.inherited as row (row.parameter)}
                 <dt>{row.parameter}</dt>
                 <dd>
-                  <code>{formatExactJson(row.value, 0)}</code>
+                  <UploadValue value={row.value} />
                   <span class="source"
                     >{row.source}{row.node
                       ? `, node ${row.node} input ${row.input ?? ''}`
@@ -786,7 +799,7 @@
           <dl class="parameters">
             {#each Object.entries(proposal.parameters) as [name, value] (name)}
               <dt>{name}</dt>
-              <dd><code>{formatExactJson(value, 0)}</code></dd>
+              <dd><UploadValue {value} /></dd>
             {/each}
           </dl>
         {/if}
@@ -823,7 +836,7 @@
         {#each variations.shared as row (row.parameter)}
           <dt>{row.parameter}</dt>
           <dd>
-            <code>{formatExactJson(row.value, 0)}</code>
+            <UploadValue value={row.value} />
             <span class="source">{sourceLabel(row.source, row.profile)}</span>
           </dd>
         {/each}
@@ -834,7 +847,7 @@
           {#each pins.inherited as row (row.parameter)}
             <dt>{row.parameter}</dt>
             <dd>
-              <code>{formatExactJson(row.value, 0)}</code>
+              <UploadValue value={row.value} />
               <span class="source">{row.source}</span>
             </dd>
           {/each}
@@ -848,7 +861,7 @@
         <dl class="parameters">
           {#each compactView.rows as row (row.label)}
             <dt>{row.label}</dt>
-            <dd><code>{row.value}</code></dd>
+            <dd><UploadValue value={row.value} json={false} /></dd>
           {/each}
         </dl>
       {/if}
