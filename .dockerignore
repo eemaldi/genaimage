@@ -10,5 +10,3 @@ docs
 *.sqlite3*
 runs
 .genaimage
-Dockerfile
-.dockerignore

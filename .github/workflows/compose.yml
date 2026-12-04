@@ -9,6 +9,7 @@ on:
       - "Dockerfile"
       - "scripts/check_compose_config.py"
       - "scripts/check_torch_wheels.py"
+      - "crates/genaimage-bridge/**"
       - "scripts/tests/test_compose.py"
       - "scripts/tests/test_check_compose_config.py"
       - ".github/workflows/compose.yml"
@@ -21,6 +22,7 @@ on:
       - "Dockerfile"
       - "scripts/check_compose_config.py"
       - "scripts/check_torch_wheels.py"
+      - "crates/genaimage-bridge/**"
       - "scripts/tests/test_compose.py"
       - "scripts/tests/test_check_compose_config.py"
       - ".github/workflows/compose.yml"
@@ -70,15 +72,14 @@ jobs:
 
       - name: Check every service from the host
         run: |
-          curl --fail --silent --show-error http://127.0.0.1:8190/api/v1/health
+          curl --fail --silent --show-error http://127.0.0.1:8190/health
           curl --fail --silent --show-error http://127.0.0.1:8188/system_stats
           curl --fail --silent --show-error http://127.0.0.1:11434/api/version
 
-      - name: Check that GenAImage reaches ComfyUI over the Compose network
+      - name: Check that the bridge forwards to both services
         run: |
-          health=$(curl --fail --silent --show-error http://127.0.0.1:8190/api/v1/health)
-          echo "$health"
-          echo "$health" | python3 -c "import json, sys; h = json.load(sys.stdin); assert h['image_backend'] == 'ok', h"
+          curl --fail --silent --show-error http://127.0.0.1:8190/comfyui/system_stats
+          curl --fail --silent --show-error http://127.0.0.1:8190/ollama/api/version
 
       - name: Show Compose diagnostics
         if: failure()

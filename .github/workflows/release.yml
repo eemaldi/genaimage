@@ -61,38 +61,9 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Version ${version}, publish=${publish}, prerelease=${prerelease}"
 
-  portal:
-    name: Portal
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: apps/portal/package-lock.json
-
-      - name: Build portal
-        working-directory: apps/portal
-        run: npm ci && npm run build
-
-      - name: Upload portal
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: portal-dist
-          path: apps/portal/dist
-          if-no-files-found: error
-          retention-days: 1
-
   binaries:
     name: Binary (${{ matrix.target }})
-    needs: [prepare, portal]
+    needs: prepare
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -106,18 +77,12 @@ jobs:
           - { target: x86_64-apple-darwin, os: macos-15, smoke: false }
           - { target: x86_64-pc-windows-msvc, os: windows-2025, smoke: true }
     env:
-      NAME: genaimage-${{ needs.prepare.outputs.version }}-${{ matrix.target }}
+      NAME: genaimage-bridge-${{ needs.prepare.outputs.version }}-${{ matrix.target }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-
-      - name: Download portal
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: portal-dist
-          path: apps/portal/dist
 
       - name: Set up Rust target
         shell: bash
@@ -130,14 +95,13 @@ jobs:
       - name: Build release binary
         shell: bash
         run: |
-          test -f apps/portal/dist/index.html || { echo "::error::Portal build is missing; the binary would not embed it"; exit 1; }
-          cargo build --release --locked -p genaimage --target "${{ matrix.target }}"
+          cargo build --release --locked -p genaimage-bridge --target "${{ matrix.target }}"
 
       - name: Smoke test binary
         if: matrix.smoke
         shell: bash
         run: |
-          bin=target/${{ matrix.target }}/release/genaimage
+          bin=target/${{ matrix.target }}/release/genaimage-bridge
           [ -f "$bin" ] || bin="$bin.exe"
           "$bin" --version
 
@@ -145,7 +109,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "dist/${NAME}"
-          bin=target/${{ matrix.target }}/release/genaimage
+          bin=target/${{ matrix.target }}/release/genaimage-bridge
           [ -f "$bin" ] || bin="$bin.exe"
           cp "$bin" "dist/${NAME}/"
           cp README.md "dist/${NAME}/"

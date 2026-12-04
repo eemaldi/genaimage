@@ -6,7 +6,7 @@
 
 The Compose stack (`compose.yaml`) needs a ComfyUI image that runs on CPU, NVIDIA
 and AMD ROCm hardware. ComfyUI, its models and custom nodes stay external to
-GenAImage ([ADR 0001](0001-target-architecture.md)); the stack must not silently
+GenAImage Bridge ([ADR 0001](0001-target-architecture.md)); the stack must not silently
 install or substitute them. Upstream ComfyUI publishes source tags, not an
 official container image.
 
@@ -46,8 +46,8 @@ Build ComfyUI from a thin Dockerfile in `docker/comfyui/`:
   tag for AMD).
 
 Out of scope: publishing the ComfyUI image to a registry, installing custom
-nodes, downloading models (see the model bootstrap work) and multi-architecture
-GPU builds (the stack targets `linux/amd64`).
+nodes, downloading models, and multi-architecture GPU builds (the stack targets
+`linux/amd64`).
 
 ## Consequences
 

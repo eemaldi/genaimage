@@ -1,8 +1,8 @@
 name: genaimage
 
 services:
-  genaimage:
-    image: ${GENAIMAGE_IMAGE:-genaimage:local}
+  bridge:
+    image: ${GENAIMAGE_BRIDGE_IMAGE:-genaimage-bridge:local}
     build: .
     restart: unless-stopped
     depends_on:
@@ -11,17 +11,13 @@ services:
       ollama:
         condition: service_started
     ports:
-      - "127.0.0.1:${GENAIMAGE_PORT:-8190}:${GENAIMAGE_PORT:-8190}"
+      - "127.0.0.1:${BRIDGE_PORT:-8190}:${BRIDGE_PORT:-8190}"
     environment:
-      GENAIMAGE_SERVER_PORT: ${GENAIMAGE_PORT:-8190}
-      GENAIMAGE_COMFYUI_URL: http://comfyui:8188
-      GENAIMAGE_COMFYUI_ALLOWED_HOSTS: comfyui
-      GENAIMAGE_LLM_URL: http://ollama:11434/v1
-      GENAIMAGE_LLM_ALLOWED_HOSTS: ollama
-      GENAIMAGE_LLM_TEXT_MODEL:
-      GENAIMAGE_LLM_VISION_MODEL:
-    volumes:
-      - data:/data
+      GENAIMAGE_CONTAINER: "1"
+      BRIDGE_HOST: 0.0.0.0
+      BRIDGE_PORT: ${BRIDGE_PORT:-8190}
+      BRIDGE_COMFYUI_URL: http://comfyui:8188
+      BRIDGE_OLLAMA_URL: http://ollama:11434
 
   comfyui:
     image: genaimage-comfyui:cpu
@@ -55,7 +51,6 @@ services:
       - ollama-models:/root/.ollama
 
 volumes:
-  data:
   comfyui-models:
   comfyui-custom-nodes:
   comfyui-input:

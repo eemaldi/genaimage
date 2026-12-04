@@ -31,10 +31,12 @@ class ComposeTests(unittest.TestCase):
                 self.assertTrue(entry.startswith("127.0.0.1:"), f"{path.name}: {entry}")
         self.assertGreaterEqual(published, 3)
 
-    def test_genaimage_port_is_published_symmetrically(self):
+    def test_bridge_port_is_published_symmetrically(self):
         text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-        self.assertIn('"127.0.0.1:${GENAIMAGE_PORT:-8190}:${GENAIMAGE_PORT:-8190}"', text)
-        self.assertIn("GENAIMAGE_SERVER_PORT: ${GENAIMAGE_PORT:-8190}", text)
+        self.assertIn('"127.0.0.1:${BRIDGE_PORT:-8190}:${BRIDGE_PORT:-8190}"', text)
+        self.assertIn("BRIDGE_PORT: ${BRIDGE_PORT:-8190}", text)
+        self.assertIn("BRIDGE_COMFYUI_URL: http://comfyui:8188", text)
+        self.assertIn("BRIDGE_OLLAMA_URL: http://ollama:11434", text)
 
     def test_host_networking_is_never_used(self):
         for path in COMPOSE_FILES:
@@ -52,14 +54,10 @@ class ComposeTests(unittest.TestCase):
         self.assertRegex(text, r"python:[\w.-]+@sha256:[0-9a-f]{64}")
         self.assertRegex(text, r"COMFYUI_COMMIT=[0-9a-f]{40}")
 
-    def test_no_model_is_configured_by_default(self):
-        text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-        self.assertNotRegex(text, r"GENAIMAGE_LLM_(TEXT|VISION)_MODEL:[ \t]*\S")
-
-    def test_env_example_comments_out_model_variables(self):
+    def test_env_example_has_no_model_selection(self):
         text = (ROOT / ".env.example").read_text(encoding="utf-8")
-        self.assertNotRegex(text, r"(?m)^GENAIMAGE_LLM_(TEXT|VISION)_MODEL=")
-        self.assertRegex(text, r"(?m)^# GENAIMAGE_LLM_TEXT_MODEL=")
+        self.assertNotIn("GENAIMAGE_LLM_", text)
+        self.assertRegex(text, r"(?m)^# BRIDGE_PORT=8190$")
 
     def test_env_example_defaults_to_the_cpu_stack(self):
         text = (ROOT / ".env.example").read_text(encoding="utf-8")

@@ -1,153 +1,82 @@
-# GenAImage
+# GenAImage Bridge
 
-GenAImage is a thin, fast, local harness for controlled, inspectable image
-generation. ComfyUI generates the images, local OpenAI-compatible LLMs (such as
-Ollama) assist, and every generation choice stays explicit: nothing silently
-substitutes a model, seed, prompt or setting, and the assistant never submits a
-run without your confirmation. It runs as a loopback server with an embedded web
-portal and a scripted CLI. See [ADR 0001](docs/adr/0001-target-architecture.md)
-and the [architecture](docs/architecture.md).
+GenAImage Bridge is a small, local-only connection point for [ComfyUI](https://github.com/comfyanonymous/ComfyUI) and [Ollama](https://ollama.com/). It has no GenAImage web app, workflow system, job database or model chooser. ComfyUI owns image generation; Ollama owns local language models.
 
-ComfyUI, models, weights and custom nodes remain separate and external.
-GenAImage never installs, bundles or substitutes them, and downloads a model
-only when you ask. The server binds to loopback only and is not authenticated;
-do not expose it.
+The bridge gives both services one loopback HTTP origin:
 
-![Dashboard showing service health and recent runs](docs/images/dashboard.png)
+- `http://127.0.0.1:8190/comfyui/...` forwards to ComfyUI.
+- `http://127.0.0.1:8190/ollama/...` forwards to Ollama.
+- `ws://127.0.0.1:8190/comfyui/ws?...` forwards ComfyUI progress events.
 
-## Quick start: Docker Compose
+Requests and responses pass through without changing prompts, workflow JSON, model names or settings. The bridge does not install models or custom nodes, retain runs, or send requests to public services.
 
-Needs Docker with Compose. The first start builds the GenAImage and ComfyUI
-images from this repository (several minutes). The default stack runs ComfyUI on
-the CPU; for AMD ROCm or NVIDIA, choose an accelerator in `.env` first (see
-[Docker Compose](docs/compose.md#accelerators)).
+## Start the stack
 
-```bash
+Needs Docker with Compose. The default stack runs ComfyUI on CPU:
+
+```sh
 cp .env.example .env
-docker compose up -d
+docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:8190`. The setup wizard opens automatically while setup
-is needed (also at `#/setup`). The stack contains no models, so you choose them:
+Check the bridge:
 
-1. Add a checkpoint to ComfyUI, for example
-   `docker compose cp ./sd_xl_base_1.0.safetensors comfyui:/opt/comfyui/models/checkpoints/`.
-   Download it yourself and check its licence; see [models](docs/models.md).
-2. Pull an LLM on the portal's Models page (`#/models`) or with
-   `docker compose exec genaimage genaimage models pull <model>`. Model names
-   such as `qwen3:8b` are examples, not defaults.
-3. Select the LLM in the wizard, or set `GENAIMAGE_LLM_TEXT_MODEL` in `.env`.
-4. Run the wizard's test generation, then open Generate.
-
-![Setup wizard, first step: detect services](docs/images/setup-wizard.png)
-
-![Models page listing LLM models and ComfyUI checkpoints](docs/images/models.png)
-
-## Quick start: binary with existing ComfyUI and Ollama
-
-Prerequisites: a running ComfyUI (default `http://127.0.0.1:8188`) and, for the
-assistant, an OpenAI-compatible LLM such as Ollama.
-
-Published release binaries and container images are not yet available: nothing
-is published until the first release tag exists (see [setup](docs/setup.md#releases)).
-Until then, build from source with Rust 1.80 or newer and Node.js 24:
-
-```bash
-(cd apps/portal && npm ci && npm run build)
-cargo install --locked --path crates/genaimage
+```sh
+curl http://127.0.0.1:8190/
+curl http://127.0.0.1:8190/health
 ```
 
-Then configure, serve and check:
+The root response lists the two forwarded service roots. ComfyUI and Ollama remain available directly on `127.0.0.1:8188` and `127.0.0.1:11434` for software that needs their native origins.
 
-```bash
-genaimage config init        # writes ./genaimage.toml; edit the endpoints
-genaimage serve              # http://127.0.0.1:3000
-genaimage doctor             # in a second terminal
+For NVIDIA or AMD ROCm, select the matching override in `.env`; see [Docker Compose](docs/compose.md#accelerators).
+
+## Add local models
+
+Pull an Ollama model only when you choose it:
+
+```sh
+docker compose exec ollama ollama pull <model>
+curl http://127.0.0.1:8190/ollama/api/tags
 ```
 
-The server starts without ComfyUI; `doctor` tells you what is missing and how
-to fix it ([troubleshooting](docs/troubleshooting.md#doctor-checks)). An API-only
-build without Node.js needs `--no-default-features`.
+Add a ComfyUI checkpoint to its persistent model volume:
 
-## First generation
-
-Use the portal (Generate), or the CLI with every non-default value explicit:
-
-```bash
-genaimage workflow list
-genaimage run text-to-image --preset fast \
-  --set checkpoint='"my-local-checkpoint.safetensors"' \
-  --set positive_prompt='"an approved, specific visual description"' --wait
+```sh
+docker compose cp ./model.safetensors comfyui:/opt/comfyui/models/checkpoints/
 ```
 
-![Generate page with a workflow form](docs/images/generate.png)
+Model weights and custom nodes are external to this repository. Check the model's licence and install only the nodes your ComfyUI workflows require.
 
-![Run detail with provenance and a generated image](docs/images/run-detail.png)
+## Use the APIs
 
-![Diagnostics checks](docs/images/diagnostics.png)
+Submit a ComfyUI API-format prompt without converting it into a GenAImage manifest:
 
-## Documentation
-
-The full index is in [docs/README.md](docs/README.md). Start with:
-
-- [Setup](docs/setup.md) and [Docker Compose](docs/compose.md)
-- [Models](docs/models.md): checkpoints and LLM pulls
-- [Configuration](docs/configuration.md), [CLI](docs/cli.md) and [API](docs/api.md) references
-- [Workflow manifest](docs/workflow-manifest.md)
-- [Extending GenAImage](docs/extending.md): image backends, LLM providers, assistant tools, event sinks and workflow packs
-- [Troubleshooting](docs/troubleshooting.md)
-
-## What it does and does not do
-
-- One local ComfyUI host, with ComfyUI API-format workflows and strict
-  `*.genaimage.json` manifests; submission is explicit and idempotent.
-- Queue tracking, progress, cancellation and reconciliation after a restart;
-  an ambiguous submission is reconciled, never blindly retried.
-- SQLite state and checksummed run manifests for provenance.
-- Not in scope: remote or multi-host routing, cloud storage, installing models
-  or custom nodes, authentication.
-
-## Development
-
-Run all repository checks (it installs portal dependencies and builds the portal
-first):
-
-```bash
-python3 scripts/ci_check.py
+```sh
+curl --fail-with-body \
+  -H 'Content-Type: application/json' \
+  --data-binary @prompt-api.json \
+  http://127.0.0.1:8190/comfyui/prompt
 ```
 
-See the [testing guide](docs/testing.md), [releasing](docs/releasing.md) and
-[performance budgets](docs/performance.md). Contributors and agents also read
-[AGENTS.md](AGENTS.md).
+Call Ollama's native API through the same origin:
 
-### Portal development
-
-The Svelte 5 portal has responsive navigation and system light/dark themes. For
-hot module replacement (HMR), run the server on the
-port configured in Vite's `/api` proxy and open the loopback URL printed by Vite:
-
-```bash
-GENAIMAGE_SERVER_PORT=8190 cargo run -p genaimage --no-default-features -- serve
-# Separate terminal:
-cd apps/portal
-npm ci
-npm run dev
+```sh
+curl --fail-with-body \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"<model>","prompt":"Describe this image prompt","stream":false}' \
+  http://127.0.0.1:8190/ollama/api/generate
 ```
 
-To see the development UI on the GenAImage origin instead, start GenAImage
-with `serve --portal-dev-url http://127.0.0.1:5173`. GenAImage still handles
-`/api` locally. Its UI proxy forwards HTTP GET/HEAD, not WebSocket upgrades;
-refresh manually or open Vite directly for HMR. The flag works without the
-embedded portal feature. Routes use URL fragments, such as
-`#/generate?workflow=example`. Use **Keyboard shortcuts** (or `?`) to view
-shortcuts or turn off character-key shortcuts. See the [portal UI handoff](docs/architecture.md#portal-ui)
-for reusable components.
+The bridge also forwards ComfyUI's `/ws` WebSocket endpoint, including its query string, so clients can observe generation progress. Use ComfyUI's own interface at `http://127.0.0.1:8188` when you want its visual workflow editor.
 
-## Project agent and skills
+## Run the bridge without Compose
 
-In GitHub Copilot Chat, select the **GenAImage** agent. It routes requests to the
-focused project skills and the implemented ComfyUI workflow. It does not imply
-that a required ComfyUI host, model or node exists.
+With Rust 1.80 or newer:
 
-Project-local skills remain installed under `.agents/skills/` and mirrored
-unchanged under `.claude/skills/`.
+```sh
+cargo run -p genaimage-bridge
+```
+
+The standalone bridge defaults to `127.0.0.1:8190`, ComfyUI at `127.0.0.1:8188`, and Ollama at `127.0.0.1:11434`. Override these with `BRIDGE_HOST`, `BRIDGE_PORT`, `BRIDGE_COMFYUI_URL`, and `BRIDGE_OLLAMA_URL`. Target URLs must be loopback or the matching Compose service host (`comfyui` / `ollama`); redirects are not followed.
+
+See [Docker Compose](docs/compose.md), [architecture](docs/architecture.md), and [ADR 0001](docs/adr/0001-target-architecture.md).

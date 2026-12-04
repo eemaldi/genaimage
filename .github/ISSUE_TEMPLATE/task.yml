@@ -75,16 +75,14 @@ body:
       label: Guardrails
       description: These guardrails are included in the submitted task. Keep them intact and follow them.
       value: |
-        - Generation stays explicit and inspectable: never silently substitute a model, node, seed, image, prompt or setting.
-        - An ambiguous prompt submission is reconciled against ComfyUI queue/history, never blindly retried.
-        - Previously written run records are preserved; create new versions instead of overwriting.
-        - LLM output is a proposal the user can edit and must confirm; the assistant never submits a run without explicit confirmation.
-        - Everything runs locally; the server binds to loopback only.
-        - Keep it thin and fast; respect the performance budgets.
+        - ComfyUI owns workflows and generation; Ollama owns local language models.
+        - The bridge forwards requests unchanged and does not retain workflow or run state.
+        - Everything runs locally; the bridge binds to loopback and published ports bind to 127.0.0.1.
+        - Upstreams are loopback or the fixed Compose services; public endpoints and redirects are not allowed.
         - English (UK) for documentation and user-facing text.
-        - Read `AGENTS.md` and `docs/adr/` before starting; keep generation logic in the core.
-        - Add focused tests (fake ComfyUI / fake LLM servers; no real models in CI).
-        - Validate with `python3 scripts/ci_check.py`.
+        - Read `AGENTS.md` and ADR 0001 before starting.
+        - Add focused tests against fake HTTP and WebSocket upstreams; no real models are required in CI.
+        - Validate with `cargo fmt --all -- --check`, `cargo test -p genaimage-bridge`, and `cargo clippy -p genaimage-bridge --all-targets -- -D warnings`.
     validations:
       required: true
   - type: checkboxes

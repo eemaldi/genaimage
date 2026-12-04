@@ -10,11 +10,15 @@ Closes #
 
 <!-- List the commands run and their results. -->
 
-- `python3 scripts/ci_check.py`
+- `cargo fmt --all -- --check`
+- `cargo test -p genaimage-bridge`
+- `cargo clippy -p genaimage-bridge --all-targets -- -D warnings`
+- `python3 -m unittest discover -s scripts/tests -p 'test_*.py'`
+- `docker compose -f compose.yaml config --format json | python3 scripts/check_compose_config.py`
+- `docker build --tag genaimage-bridge:local .`
 
 ## Checklist
 
-- [ ] `python3 scripts/ci_check.py` passes, or any unrelated failure is explained.
+- [ ] `cargo fmt --all -- --check`, `cargo test -p genaimage-bridge`, and `cargo clippy -p genaimage-bridge --all-targets -- -D warnings` pass, or any unrelated failure is explained.
 - [ ] Documentation and user-facing text use English (UK).
-- [ ] Copilot and Claude skill copies are identical if skills were added or changed.
-- [ ] Project guardrails are respected: generation remains explicit, ambiguous submissions are reconciled, existing run records are preserved, services stay local and loopback-bound, and generation logic remains in `genaimage-core`.
+- [ ] Forwarded requests remain unchanged, upstreams are local, and all host-published ports bind to `127.0.0.1`.

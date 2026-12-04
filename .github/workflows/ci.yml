@@ -13,16 +13,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  repository-checks:
-    name: Repository checks
+  bridge:
+    name: Bridge checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -37,80 +35,26 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Set up Node.js for the portal
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: apps/portal/package-lock.json
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      # The runner builds the portal before Clippy and workspace tests.
-      - name: Run repository checks
-        run: python3 scripts/ci_check.py
+      - name: Run Clippy
+        run: cargo clippy --locked -p genaimage-bridge --all-targets -- -D warnings
 
-  performance-budget:
-    name: Performance budget (informational)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    continue-on-error: true
+      - name: Run tests
+        run: cargo test --locked -p genaimage-bridge
 
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Set up Node.js for the portal
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: apps/portal/package-lock.json
-
-      - name: Build portal for the release binary and JavaScript measurement
-        working-directory: apps/portal
-        run: npm ci && npm run build
-
-      - name: Run quick Criterion benchmarks
-        run: cargo bench --locked -p genaimage-core --bench performance -- --quick
-        continue-on-error: true
-
-      - name: Measure performance budgets and verify summary
+      - name: Check Compose configuration and scripts
         run: |
-          python3 scripts/perf_check.py --quick
-          cat "$GITHUB_STEP_SUMMARY"
-          grep -q '^## Performance budget' "$GITHUB_STEP_SUMMARY"
-          grep -q '^## Benchmarks' "$GITHUB_STEP_SUMMARY"
-        continue-on-error: true
+          docker compose -f compose.yaml config --format json | python3 scripts/check_compose_config.py
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
-  container-image:
-    name: Container image
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          load: true
-          tags: genaimage:ci
-          cache-from: type=gha,scope=ci-image
-          cache-to: type=gha,mode=max,scope=ci-image
+      - name: Build container
+        run: docker build --tag genaimage-bridge:ci .
 
       - name: Check image size
         run: |
-          size=$(docker image inspect genaimage:ci --format '{{.Size}}')
+          size=$(docker image inspect genaimage-bridge:ci --format '{{.Size}}')
           echo "Image size: ${size} bytes"
           if [ "$size" -ge 60000000 ]; then
             echo "::error::Image is ${size} bytes; the limit is 60000000 bytes"
@@ -119,21 +63,21 @@ jobs:
 
       - name: Start container and wait for health
         run: |
-          docker run -d --name genaimage -p 127.0.0.1:8190:8190 genaimage:ci
+          docker run -d --name genaimage-bridge -p 127.0.0.1:8190:8190 genaimage-bridge:ci
           for _ in $(seq 1 30); do
-            status=$(docker inspect genaimage --format '{{.State.Health.Status}}')
+            status=$(docker inspect genaimage-bridge --format '{{.State.Health.Status}}')
             echo "Health: ${status}"
             test "$status" = healthy && exit 0
             sleep 2
           done
-          docker logs genaimage
+          docker logs genaimage-bridge
           exit 1
 
-      - name: Check health endpoint from the host
-        run: curl --fail --silent http://127.0.0.1:8190/api/v1/health
+      - name: Check health endpoint
+        run: curl --fail --silent --show-error http://127.0.0.1:8190/health
 
       - name: Show container diagnostics
         if: failure()
         run: |
-          docker logs genaimage || true
-          docker inspect genaimage --format '{{json .State.Health}}' || true
+          docker logs genaimage-bridge || true
+          docker inspect genaimage-bridge --format '{{json .State.Health}}' || true
