@@ -75,14 +75,16 @@ body:
       label: Guardrails
       description: These guardrails are included in the submitted task. Keep them intact and follow them.
       value: |
-        - ComfyUI owns workflows and generation; Ollama owns local language models.
-        - The bridge forwards requests unchanged and does not retain workflow or run state.
-        - Everything runs locally; the bridge binds to loopback and published ports bind to 127.0.0.1.
-        - Upstreams are loopback or the fixed Compose services; public endpoints and redirects are not allowed.
+        - ComfyUI is the only runtime service and is published on 127.0.0.1:8188.
+        - Do not install Python, PyTorch or ROCm userspace packages on Fedora.
+        - Keep the ROCm/PyTorch base digest, ComfyUI commit and Python dependency lock pinned.
+        - Pass only /dev/kfd, /dev/dri and required video/render groups; do not use --privileged.
+        - Keep models, workflows, custom nodes, input, output and user settings in host-side data/ bind mounts.
+        - Do not download models or install custom nodes automatically.
+        - Account for Fedora SELinux when mounting host directories.
         - English (UK) for documentation and user-facing text.
         - Read `AGENTS.md` and ADR 0001 before starting.
-        - Add focused tests against fake HTTP and WebSocket upstreams; no real models are required in CI.
-        - Validate with `cargo fmt --all -- --check`, `cargo test -p genaimage-bridge`, and `cargo clippy -p genaimage-bridge --all-targets -- -D warnings`.
+        - Validate with Compose configuration checks and focused Python tests; use a real GPU only for hardware validation.
     validations:
       required: true
   - type: checkboxes

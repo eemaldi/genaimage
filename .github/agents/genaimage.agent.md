@@ -1,14 +1,15 @@
 ---
-name: GenAImage Bridge
-description: Maintain the headless local ComfyUI and Ollama API bridge.
+name: ComfyUI ROCm Environment
+description: Maintain the local, pinned ComfyUI environment for AMD ROCm.
 ---
 
-# GenAImage Bridge
+# ComfyUI ROCm Environment
 
-Read `AGENTS.md` and ADR 0001. Keep this repository a transparent local bridge:
-ComfyUI owns workflows and generation, and Ollama owns local language models.
+Read `AGENTS.md` and ADR 0001. Keep this repository a single-service local
+ComfyUI deployment for AMD ROCm.
 
-Do not add a GenAImage web UI, workflow or run state, prompt rewriting, model
-selection, assistant or application CLI. Forward API traffic without changing
-request values. Preserve the loopback-only boundary and never log forwarded
-request contents. See `docs/architecture.md` for routes.
+Use the pinned Ubuntu/PyTorch image and ComfyUI revision. Keep service traffic
+bound to loopback, pass only `/dev/kfd` and `/dev/dri` plus video/render group
+IDs, and persist user data under `data/`. Do not add bridge/Ollama/NVIDIA
+services, download models or install custom nodes automatically. Follow
+`docs/compose.md` for storage and SELinux handling.

@@ -1,86 +1,84 @@
-# Docker Compose
+# Compose operations
 
-`compose.yaml` runs the headless bridge, ComfyUI and Ollama on a private Compose network. Published ports are bound to `127.0.0.1`; there is no GenAImage web application or generated-run database.
+The project runs one service: ComfyUI with the AMD ROCm/PyTorch userspace in an
+Ubuntu 24.04 container. The host supplies the kernel driver and GPU devices.
+No bridge, Ollama or NVIDIA service is included.
 
-## Start
+## Start and stop
 
 ```sh
 cp .env.example .env
-docker compose up -d --build
-```
-
-The default ComfyUI image runs on CPU. The first build downloads ComfyUI and the selected PyTorch wheels and can take several minutes. No models are bundled or pulled automatically.
-
-The bridge is available at `http://127.0.0.1:8190`; ComfyUI's own interface is at `http://127.0.0.1:8188`. Ollama's native API is at `http://127.0.0.1:11434`.
-
-## Accelerators
-
-| Name | Command | ComfyUI torch index |
-| --- | --- | --- |
-| CPU (default) | `docker compose up -d` | `cpu` |
-| NVIDIA | `docker compose -f compose.yaml -f compose.nvidia.yaml up -d` | `cu130` |
-| AMD ROCm | `docker compose -f compose.yaml -f compose.rocm.yaml up -d` | `rocm7.2` |
-
-To avoid repeating `-f`, set `COMPOSE_FILE=compose.yaml:compose.nvidia.yaml` or `compose.yaml:compose.rocm.yaml` in `.env`.
-
-GPU variants do not fall back to CPU. NVIDIA requires the NVIDIA Container Toolkit and a driver supporting CUDA 13. AMD requires a supported ROCm 7.2 card; set `VIDEO_GID` and `RENDER_GID` in `.env` if the host group IDs differ from the defaults. The Ollama ROCm image and ComfyUI image receive the selected GPU devices.
-
-## Models and persistent data
-
-Pull a model into Ollama's persistent volume:
-
-```sh
-docker compose exec ollama ollama pull <model>
-docker compose exec ollama ollama list
-```
-
-Copy a checkpoint into ComfyUI's persistent volume:
-
-```sh
-docker compose cp ./model.safetensors comfyui:/opt/comfyui/models/checkpoints/
-```
-
-| Volume | Contents |
-| --- | --- |
-| `genaimage_comfyui-models` | Checkpoints and other ComfyUI model files |
-| `genaimage_comfyui-custom-nodes` | User-installed ComfyUI custom nodes |
-| `genaimage_comfyui-input` | ComfyUI inputs |
-| `genaimage_comfyui-output` | ComfyUI outputs |
-| `genaimage_comfyui-user` | ComfyUI user data |
-| `genaimage_ollama-models` | Pulled Ollama models |
-
-`docker compose down` keeps volumes. `docker compose down --volumes` deletes them, including all model files and ComfyUI outputs.
-
-## Configuration and connectivity
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `BRIDGE_PORT` | `8190` | Bridge host and container port |
-| `COMFYUI_PORT` | `8188` | ComfyUI host port |
-| `OLLAMA_PORT` | `11434` | Ollama host port |
-
-Compose sets the bridge's upstreams to `http://comfyui:8188` and `http://ollama:11434`. The bridge exposes them under `/comfyui` and `/ollama`; it does not transform or store requests. ComfyUI's `/ws` progress stream is relayed as well.
-
-All host-published ports must remain bound to `127.0.0.1`. Do not expose these unauthenticated local services to a public or untrusted network.
-
-## Operations
-
-```sh
+docker compose up -d
 docker compose ps
-docker compose logs -f bridge
 docker compose logs -f comfyui
-docker compose logs -f ollama
-docker compose stop
 docker compose down
-git pull && docker compose up -d --build
 ```
 
-Run the health check and test each connection:
+Compose builds the image when it is missing. The first build downloads the
+10-GB-class ROCm/PyTorch base image and pinned Python dependencies. The web
+interface is published only on `127.0.0.1:8188`.
+The build mounts a digest-pinned `uv` binary temporarily to install the exact
+requirements lock; `uv` is not included in the running image.
+
+The tested local image occupies 44,179,616,209 bytes (about 41.1 GiB
+uncompressed). Allow enough host disk space for the image and Docker build
+cache.
+
+## GPU access and permissions
+
+The service receives only `/dev/kfd` and `/dev/dri`; it does not use
+`privileged`, host networking, extra Linux capabilities or relaxed seccomp.
+`group_add` passes the numeric `video` and `render` group IDs. Read the local
+IDs with:
 
 ```sh
-curl http://127.0.0.1:8190/health
-curl http://127.0.0.1:8190/comfyui/system_stats
-curl http://127.0.0.1:8190/ollama/api/tags
+getent group video render
+id -u
+id -g
 ```
 
-The ComfyUI editor remains available directly at `http://127.0.0.1:8188`.
+Set `COMFYUI_UID`, `COMFYUI_GID`, `VIDEO_GID` and `RENDER_GID` in `.env`. The
+container process runs with the selected host UID/GID so it can write to the
+bind-mounted directories.
+
+Confirm that the host provides the devices before starting:
+
+```sh
+ls -l /dev/kfd /dev/dri/renderD*
+```
+
+The Compose mounts use `:Z` to assign private SELinux labels on SELinux-enabled
+hosts. Keep the data private to this service. On systems with SELinux disabled,
+Docker ignores the relabel request. If your Docker Engine does not support
+SELinux bind relabelling, update the mount suffixes for your host before
+starting.
+
+## Persistent data layout
+
+ComfyUI data stays outside the container in the git-ignored `data/` directory:
+
+| Host path | Container path |
+| --- | --- |
+| `data/models/` | `/opt/comfyui/models/` |
+| `data/custom_nodes/` | `/opt/comfyui/custom_nodes/` |
+| `data/input/` | `/opt/comfyui/input/` |
+| `data/output/` | `/opt/comfyui/output/` |
+| `data/user/` | `/opt/comfyui/user/` |
+| `data/workflows/` | `/opt/comfyui/user/default/workflows/` |
+
+ComfyUI creates model subdirectories such as `checkpoints`, `loras`,
+`controlnet`, `vae`, `upscale_models` and `clip` under `data/models/`.
+`docker compose down` removes the container but keeps all host files. Do not
+delete `data/` to reset the container.
+
+## Runtime verification
+
+```sh
+docker compose exec comfyui python3 -c \
+  'import torch; print("torch", torch.__version__); print("HIP", torch.version.hip); print("available", torch.cuda.is_available()); p=torch.cuda.get_device_properties(0); print("device", p.name, p.gcnArchName); x=torch.ones(2, device="cuda"); print((x * x).tolist())'
+curl --fail http://127.0.0.1:8188/system_stats
+```
+
+For the RX 9070 XT, the tested image reports `AMD Radeon RX 9070 XT` and
+architecture `gfx1201`. Image generation additionally requires a model file
+under `data/models/`; the project does not download one.

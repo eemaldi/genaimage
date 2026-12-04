@@ -1,23 +1,31 @@
-# Bridge architecture
+# Runtime architecture
 
-GenAImage Bridge is a headless HTTP and WebSocket reverse proxy. ComfyUI remains the image-generation runtime; Ollama remains the local language-model runtime. The bridge adds one loopback origin for clients that want to reach both.
+The repository builds one local ComfyUI service. ComfyUI owns its API, user
+interface, workflows, queue and generated images. The project does not add a
+proxy, workflow manager, application API, model catalogue or assistant.
 
-## Routes
+## Container
 
-| Bridge route | Upstream | Behaviour |
-| --- | --- | --- |
-| `GET /` | — | Returns the bridge status and service route prefixes. |
-| `GET /health` | — | Liveness check; does not claim that either upstream is ready. |
-| `/comfyui/{path}` (and `/comfyui`) | ComfyUI HTTP API | Streams bodies and preserves status, method, path, query, and end-to-end headers; removes hop-by-hop headers. |
-| `/comfyui/ws` | ComfyUI `/ws` | Relays WebSocket messages in both directions. |
-| `/ollama/{path}` (and `/ollama`) | Ollama HTTP API | Streams bodies and preserves status, method, path, query, and end-to-end headers; removes hop-by-hop headers. |
+The runtime is based on AMD's versioned Ubuntu 24.04 ROCm/PyTorch image. Docker
+contains Python, PyTorch/HIP, ROCm userspace and ComfyUI; none of those
+userspace packages are installed on the host. The base image is pinned by
+digest, ComfyUI is checked out at a full Git commit, and additional Python
+packages are pinned by exact versions.
 
-Service prefixes are `/comfyui` and `/ollama`. The prefix is removed before forwarding. For example, `POST /ollama/api/generate` reaches Ollama's `/api/generate`.
+The container gets `/dev/kfd` and `/dev/dri` and the host video/render group
+IDs. It runs as a non-root UID/GID matching the owner of the host data
+directories. The host-published port is loopback-only (`127.0.0.1:8188`).
 
-The bridge owns no workflow format, model registry, generation state, persistent data, or model selection. Callers send ComfyUI API-format JSON and Ollama API requests directly. This avoids silently rewriting or choosing values on the user's behalf.
+## Persistent data
 
-## Local-network boundary
+Model files, custom nodes, user workflows, inputs, outputs and ComfyUI user
+settings are bind-mounted from `data/`. Recreating or removing the container
+does not delete these files. Model and custom-node installation is manual;
+ComfyUI remains the source of truth for workflows and generation.
 
-The listener defaults to `127.0.0.1`. It refuses non-loopback binds unless `GENAIMAGE_CONTAINER=1` and the configured host is an unspecified address; Compose publishes the bridge only on `127.0.0.1`. Upstream URLs must use loopback or their expected Compose service host. HTTP redirects are disabled, and credentials, query strings, and fragments are not accepted in upstream base URLs.
+## Hardware expectations
 
-No request body, prompt, model name, query string, or authorization header is logged. Upstream connection errors return `502 Bad Gateway`.
+The RX 9070 XT is RDNA 4, target `gfx1201`. The pinned image was verified to
+report `AMD Radeon RX 9070 XT`; also verify the target using
+`torch.cuda.get_device_properties(0).gcnArchName` and perform a small tensor
+operation on `cuda`.

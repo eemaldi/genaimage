@@ -1,4 +1,4 @@
-name: CI
+name: Container configuration
 
 on:
   push:
@@ -13,71 +13,22 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  bridge:
-    name: Bridge checks
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy
-        run: cargo clippy --locked -p genaimage-bridge --all-targets -- -D warnings
-
-      - name: Run tests
-        run: cargo test --locked -p genaimage-bridge
-
-      - name: Check Compose configuration and scripts
+      - name: Validate Compose configuration
         run: |
-          docker compose -f compose.yaml config --format json | python3 scripts/check_compose_config.py
-          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+          docker compose config --quiet
+          docker compose config --format json | python3 scripts/check_compose_config.py
 
-      - name: Build container
-        run: docker build --tag genaimage-bridge:ci .
-
-      - name: Check image size
-        run: |
-          size=$(docker image inspect genaimage-bridge:ci --format '{{.Size}}')
-          echo "Image size: ${size} bytes"
-          if [ "$size" -ge 60000000 ]; then
-            echo "::error::Image is ${size} bytes; the limit is 60000000 bytes"
-            exit 1
-          fi
-
-      - name: Start container and wait for health
-        run: |
-          docker run -d --name genaimage-bridge -p 127.0.0.1:8190:8190 genaimage-bridge:ci
-          for _ in $(seq 1 30); do
-            status=$(docker inspect genaimage-bridge --format '{{.State.Health.Status}}')
-            echo "Health: ${status}"
-            test "$status" = healthy && exit 0
-            sleep 2
-          done
-          docker logs genaimage-bridge
-          exit 1
-
-      - name: Check health endpoint
-        run: curl --fail --silent --show-error http://127.0.0.1:8190/health
-
-      - name: Show container diagnostics
-        if: failure()
-        run: |
-          docker logs genaimage-bridge || true
-          docker inspect genaimage-bridge --format '{{json .State.Health}}' || true
+      - name: Run project checks
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'

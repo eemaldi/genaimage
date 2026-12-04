@@ -1,67 +1,41 @@
-# ADR 0002: ComfyUI container image for Docker Compose
+# ADR 0002: Pinned AMD ROCm/PyTorch image
 
 - **Status:** Accepted
 
 ## Context
 
-The Compose stack (`compose.yaml`) needs a ComfyUI image that runs on CPU, NVIDIA
-and AMD ROCm hardware. ComfyUI, its models and custom nodes stay external to
-GenAImage Bridge ([ADR 0001](0001-target-architecture.md)); the stack must not silently
-install or substitute them. Upstream ComfyUI publishes source tags, not an
-official container image.
-
-Options considered:
-
-- **Community images** (for example `yanwk/comfyui-boot`, `ai-dock/comfyui`,
-  `mmartial/comfyui-nvidia-docker`): convenient, but each is maintained by an
-  individual or a small team, usually targets a single accelerator, tracks
-  moving tags, often bundles ComfyUI-Manager and other custom nodes, or
-  downloads models and nodes at start-up, and commonly runs as root. That is
-  weak provenance and conflicts with the no-silent-installation guardrail.
-- **A thin Dockerfile from a pinned upstream tag** (`docker/comfyui/Dockerfile`):
-  we control exactly what is inside, one file covers every accelerator through a
-  PyTorch wheel index, and every input can be pinned.
+ComfyUI needs a compatible ROCm userspace and PyTorch build for the RX 9070 XT
+(`gfx1201`). A generic Python image plus a guessed PyTorch wheel is not enough
+to establish support. AMD publishes a tested PyTorch container image for
+Ubuntu 24.04 and ROCm 7.2.1.
 
 ## Decision
 
-Build ComfyUI from a thin Dockerfile in `docker/comfyui/`:
-
-- Base `python:3.12-slim-bookworm`, pinned by digest.
-- ComfyUI `v0.46.0` from `Comfy-Org/ComfyUI`, pinned by tag and verified against
-  the full commit SHA (`COMFYUI_COMMIT`) at build time; the `.git` directory is
-  removed.
-- `torch==2.14.1` and `torchvision==0.29.1` from the
-  PyTorch wheel index of the chosen accelerator (`cpu`, `cu130`, `rocm7.2`),
-  then ComfyUI's `requirements.txt` from the same tag under a constraints file
-  that pins those two, so pip cannot replace them from PyPI. One build
-  argument (`TORCH_INDEX`) selects the accelerator. torchaudio is intentionally
-  not installed because ComfyUI v0.46.0 does not use it; re-add it deliberately
-  if a future version needs it.
-- Runs as uid 65532 with no custom nodes, no ComfyUI-Manager and no models.
-  Models, custom nodes, input, output and user data are named volumes.
-- The GPU variants set `COMFYUI_REQUIRE_GPU=1`; the entrypoint then exits
-  non-zero if PyTorch sees no GPU, so a GPU stack never falls back to the CPU
-  silently.
-- The Ollama image is the official `ollama/ollama`, pinned by digest (the `-rocm`
-  tag for AMD).
-
-Out of scope: publishing the ComfyUI image to a registry, installing custom
-nodes, downloading models, and multi-architecture GPU builds (the stack targets
-`linux/amd64`).
+- Use `rocm/pytorch:rocm7.2.1_ubuntu24.04_py3.12_pytorch_release_2.9.1`,
+  pinned by its verified Docker Hub digest.
+- Pin ComfyUI v0.46.0 to commit
+  `a277b5bf213e8a44fa34817b7770b54f86ef4cea`.
+- Resolve ComfyUI's additional Python requirements into an exact-version lock;
+  install from that lock with version- and digest-pinned `uv`, without allowing
+  dependency resolution to replace the ROCm PyTorch packages in the base image.
+- Mount the pinned `uv` binary only during the Docker build. Do not include it
+  in the runtime image or install Python tooling on the host.
+- Keep the pip-compatible `requirements.lock` and install it with `--no-deps`;
+  a normal dependency sync could alter or remove ROCm-specific packages supplied
+  by AMD's base image.
+- Pass only required GPU devices and render/video groups. Do not request
+  `--privileged`, host networking or relaxed seccomp.
+- Run the container process as the configured host UID/GID for bind-mount
+  writes.
 
 ## Consequences
 
-- Provenance is limited to the upstream ComfyUI repository, PyTorch, Debian,
-  Python and Ollama, all pinned. Upgrades are explicit edits to build arguments
-  and digests, reviewed in a pull request.
-- The first `docker compose up` builds the ComfyUI image locally, which downloads
-  several hundred megabytes (CPU) to several gigabytes (CUDA, ROCm). There is no
-  prebuilt image yet.
-- The newer PyTorch wheels need an up-to-date NVIDIA driver (CUDA 13: 580 or
-  later) or ROCm 7.2 support for the card; users with older drivers override
-  `TORCH_INDEX` and the torch versions.
-- Only the torch family is pinned, by version and from one index. Other
-  transitive Python dependencies float within the ranges in ComfyUI's
-  `requirements.txt`, so two builds of the same revision can differ; there is no
-  hash lock.
-- Pinned wheels and digests age; a routine update is needed for security fixes.
+- The pinned base image is approximately 10.7 GB before ComfyUI dependencies.
+- The first start requires a network connection to retrieve the base image and
+  source/dependency artefacts.
+- The host kernel driver and device nodes remain prerequisites; the container
+  does not install Fedora host drivers.
+- The exact PyTorch device display name is runtime-dependent. Validate the
+  device architecture as `gfx1201` and run a GPU tensor operation.
+- Updates to ROCm, PyTorch, ComfyUI or Python dependencies are explicit
+  reviewed pin changes.

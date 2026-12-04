@@ -3,69 +3,62 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-COMPOSE_FILES = sorted(ROOT.glob("compose*.yaml"))
-PORT_ENTRY = re.compile(r'^\s+- "?([^"\s]+)"?\s*$')
-EXTERNAL_IMAGE = re.compile(r"^\s+image:\s*(\S+)")
 
 
-def port_entries(text):
-    in_ports = False
-    for line in text.splitlines():
-        if re.match(r"^\s+ports:\s*$", line):
-            in_ports = True
-        elif in_ports and (match := PORT_ENTRY.match(line)):
-            yield match.group(1)
-        else:
-            in_ports = False
-
-
-class ComposeTests(unittest.TestCase):
-    def test_compose_files_exist(self):
-        self.assertIn(ROOT / "compose.yaml", COMPOSE_FILES)
-
-    def test_every_published_port_binds_to_loopback(self):
-        published = 0
-        for path in COMPOSE_FILES:
-            for entry in port_entries(path.read_text(encoding="utf-8")):
-                published += 1
-                self.assertTrue(entry.startswith("127.0.0.1:"), f"{path.name}: {entry}")
-        self.assertGreaterEqual(published, 3)
-
-    def test_bridge_port_is_published_symmetrically(self):
+class ComfyUIComposeTests(unittest.TestCase):
+    def test_compose_has_only_the_comfyui_service(self):
         text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-        self.assertIn('"127.0.0.1:${BRIDGE_PORT:-8190}:${BRIDGE_PORT:-8190}"', text)
-        self.assertIn("BRIDGE_PORT: ${BRIDGE_PORT:-8190}", text)
-        self.assertIn("BRIDGE_COMFYUI_URL: http://comfyui:8188", text)
-        self.assertIn("BRIDGE_OLLAMA_URL: http://ollama:11434", text)
+        self.assertRegex(text, r"(?ms)^services:\s+comfyui:")
+        self.assertNotRegex(text, r"(?m)^\s+(bridge|ollama):")
+        self.assertNotIn("compose.nvidia.yaml", text)
+        self.assertNotIn("compose.rocm.yaml", text)
 
-    def test_host_networking_is_never_used(self):
-        for path in COMPOSE_FILES:
-            self.assertNotIn("network_mode", path.read_text(encoding="utf-8"), path.name)
+    def test_host_port_is_loopback_only(self):
+        text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        self.assertIn('"127.0.0.1:${COMFYUI_PORT:-8188}:8188"', text)
 
-    def test_third_party_images_are_pinned_by_digest(self):
-        for path in COMPOSE_FILES:
-            for line in path.read_text(encoding="utf-8").splitlines():
-                match = EXTERNAL_IMAGE.match(line)
-                if match and "/ollama/" in match.group(1):
-                    self.assertRegex(match.group(1), r"@sha256:[0-9a-f]{64}$", path.name)
+    def test_gpu_devices_and_groups_are_configured(self):
+        text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        self.assertIn("/dev/kfd:/dev/kfd", text)
+        self.assertIn("/dev/dri:/dev/dri", text)
+        self.assertIn('"${VIDEO_GID:-39}"', text)
+        self.assertIn('"${RENDER_GID:-105}"', text)
+        self.assertNotIn("privileged:", text)
 
-    def test_comfyui_dockerfile_base_is_pinned_by_digest(self):
-        text = (ROOT / "docker" / "comfyui" / "Dockerfile").read_text(encoding="utf-8")
-        self.assertRegex(text, r"python:[\w.-]+@sha256:[0-9a-f]{64}")
+    def test_data_mounts_cover_comfyui_user_data(self):
+        text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        for directory in ("models", "custom_nodes", "input", "output", "user", "workflows"):
+            self.assertRegex(text, rf"(?m)^\s+- \./data/{directory}:")
+        self.assertEqual(text.count(":Z"), 6)
+
+    def test_runtime_pins_amd_base_and_comfyui_commit(self):
+        text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^FROM docker\.io/rocm/pytorch:[\w._-]+@sha256:[0-9a-f]{64}$")
         self.assertRegex(text, r"COMFYUI_COMMIT=[0-9a-f]{40}")
+        self.assertIn("--no-deps", text)
+        self.assertIn("--no-cache", text)
+        self.assertRegex(
+            text,
+            r"(?m)^FROM ghcr\.io/astral-sh/uv:0\.13\.13@sha256:[0-9a-f]{64} AS uv$",
+        )
+        self.assertIn(
+            "RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv",
+            text,
+        )
+        self.assertIn("uv pip install --python /opt/venv/bin/python3", text)
+        self.assertNotRegex(text, r"(?m)^COPY --from=uv ")
+        self.assertRegex(text, r"(?m)^COPY requirements\.lock ")
 
-    def test_env_example_has_no_model_selection(self):
-        text = (ROOT / ".env.example").read_text(encoding="utf-8")
-        self.assertNotIn("GENAIMAGE_LLM_", text)
-        self.assertRegex(text, r"(?m)^# BRIDGE_PORT=8190$")
+    def test_python_lock_contains_only_exact_versions(self):
+        lines = (ROOT / "requirements.lock").read_text(encoding="utf-8").splitlines()
+        self.assertGreater(len(lines), 20)
+        for line in lines:
+            self.assertRegex(line, r"^[A-Za-z0-9_.-]+==[^\s<>=]+$")
 
-    def test_env_example_defaults_to_the_cpu_stack(self):
-        text = (ROOT / ".env.example").read_text(encoding="utf-8")
-        self.assertNotRegex(text, r"(?m)^COMPOSE_FILE=")
-
-    def test_env_is_git_ignored(self):
-        lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-        self.assertIn(".env", lines)
+    def test_data_and_env_are_ignored(self):
+        text = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn(".env", text)
+        self.assertIn("/data/", text)
 
 
 if __name__ == "__main__":

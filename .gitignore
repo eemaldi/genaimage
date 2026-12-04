@@ -1,8 +1,6 @@
 .DS_Store
-node_modules/
-target/
+.env
+/data/
 __pycache__/
 *.py[cod]
 .supervision/
-.env
-apps/portal/dist/

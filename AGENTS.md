@@ -1,22 +1,33 @@
-# GenAImage Bridge
+# ComfyUI ROCm environment
 
-This repository is a small local HTTP/WebSocket bridge for ComfyUI and Ollama. ComfyUI owns generation and workflows; Ollama owns local language models. The bridge only forwards API traffic.
+This repository builds one local ComfyUI service for AMD ROCm. ComfyUI owns
+workflows, generation and user state; the project only provides a pinned
+container environment.
 
 ## Boundaries
 
-- The only runtime package is `crates/genaimage-bridge`.
-- Keep forwarding transparent: do not rewrite prompts, workflow JSON, model names, seeds, or settings.
-- Do not add a GenAImage web UI, workflow/run state, model manager, assistant, or user-facing CLI.
-- Keep the listener loopback-only by default. In Compose, bind inside the container but publish host ports on `127.0.0.1` only.
-- Upstream URLs are loopback or the fixed Compose services `comfyui` and `ollama`. Do not follow redirects or allow public hosts.
-- Never install or silently substitute ComfyUI models or custom nodes.
-- Keep documentation and user-facing text in English (UK).
+- The only runtime is ComfyUI in `compose.yaml`.
+- Do not add a bridge, Ollama, NVIDIA support, application UI/CLI, workflow
+  manager or assistant.
+- Do not install Python, PyTorch or ROCm userspace packages on Fedora.
+- Pin the Ubuntu ROCm/PyTorch base by digest, ComfyUI by full Git commit, and
+  additional Python dependencies by exact versions in `requirements.lock`.
+- Publish ComfyUI on `127.0.0.1:8188` only. Pass `/dev/kfd` and `/dev/dri` with
+  the host render/video groups; do not use `--privileged`.
+- Keep models, custom nodes, workflows, input, output and user settings in
+  host-side `data/` bind mounts. Never download or substitute models or
+  automatically install custom nodes.
+- Keep user-facing text and documentation in English (UK).
 
 ## Validation
 
-- Run `cargo fmt --all -- --check`, `cargo test -p genaimage-bridge`, and `cargo clippy -p genaimage-bridge --all-targets -- -D warnings`.
-- Validate the resolved Compose files with `docker compose -f compose.yaml config --format json | python3 scripts/check_compose_config.py`.
-- The Compose CI also checks the CPU, NVIDIA and ROCm configurations.
-- Keep the Docker build small and measure its image size in CI.
+- `docker compose config --quiet`
+- `docker compose -f compose.yaml config --format json | python3 scripts/check_compose_config.py`
+- `python3 -m unittest discover -s scripts/tests -p 'test_*.py'`
+- `docker compose build`
+- With a running GPU container, verify PyTorch HIP, `torch.cuda.is_available()`,
+  the `gfx1201` architecture and a small CUDA-device tensor operation.
+- Check the ComfyUI endpoint with `curl --fail http://127.0.0.1:8188/system_stats`.
 
-See [ADR 0001](docs/adr/0001-target-architecture.md) and [architecture](docs/architecture.md).
+Read [ADR 0001](docs/adr/0001-target-architecture.md) before architectural
+changes. See [Compose operations](docs/compose.md).

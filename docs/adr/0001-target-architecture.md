@@ -1,27 +1,40 @@
-# ADR 0001: Headless ComfyUI and Ollama bridge
+# ADR 0001: Local ComfyUI ROCm environment
 
 - **Status:** Accepted
 - **Scope:** Repository product direction
 
 ## Context
 
-The previous GenAImage application accumulated workflow management, run state, an assistant, a server API and an embedded portal. These features duplicate responsibilities that belong to ComfyUI and add an operator application the project no longer intends to maintain.
+This repository is a local ComfyUI environment for an AMD Radeon RX 9070 XT.
+The host provides the AMDGPU kernel driver and device nodes; the container
+provides an isolated Ubuntu ROCm/PyTorch userspace and ComfyUI.
 
-Users need an easy, local connection to ComfyUI and Ollama without another generation interface or a second workflow system.
+Maintaining a separate bridge, Ollama service, accelerator matrix or
+application interface adds components that are not needed for this machine's
+image-generation environment.
 
 ## Decision
 
-- Retire the GenAImage portal, workflow/run orchestration, persistence, assistant and application CLI.
-- Keep a small, headless bridge that forwards ComfyUI HTTP and WebSocket APIs and Ollama HTTP APIs.
-- Do not rewrite request data. Callers provide ComfyUI API-format JSON and Ollama requests themselves.
-- Keep Docker Compose as the simple local deployment for the bridge, ComfyUI and Ollama.
-- Keep host-published services loopback-only. Permit only loopback upstreams or the fixed ComfyUI/Ollama Compose service names. Do not follow upstream redirects.
-- Do not bundle, choose, download or replace models, workflows or custom nodes.
+- Run ComfyUI as the only service in Docker Compose.
+- Use an AMD ROCm/PyTorch image based on Ubuntu, pinned by an immutable digest.
+- Pin the ComfyUI source to a full commit and additional Python dependencies
+  by exact version.
+- Pass `/dev/kfd` and `/dev/dri` to the container, plus the host video/render
+  group IDs. Do not use `--privileged`.
+- Publish ComfyUI on `127.0.0.1:8188` only.
+- Keep models, custom nodes, workflows, input, output and user settings in
+  host-side bind mounts. Do not download models or install custom nodes
+  automatically.
+- Do not install Python, PyTorch or ROCm userspace packages on Fedora.
 
 ## Consequences
 
-- ComfyUI is the only generation interface and owns its workflows, queue, outputs and settings.
-- Ollama is the only local LLM runtime and owns its model catalogue and API.
-- The bridge has no user or run database, configuration wizard, model roles, assistant, workflow manifests or generated web assets.
-- Clients can use one bridge origin with `/comfyui` and `/ollama` prefixes, or use the services' native loopback origins directly.
-- The existing application is retired rather than kept as a supported compatibility mode.
+- ComfyUI owns its workflows, queue, user interface and generated images.
+- A new setup contains no model weights; generation requires a user-provided
+  model file.
+- GPU operation depends on host driver/device access and matching numeric
+  render/video group IDs.
+- SELinux-enabled hosts need private bind-mount labels. This project uses
+  `:Z` for its single-container data mounts.
+- The project deliberately does not support CPU, NVIDIA, Ollama or bridge
+  deployment modes.
