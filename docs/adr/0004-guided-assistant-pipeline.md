@@ -148,7 +148,9 @@ that runs out of room has still answered the cheap questions:
 Validation and failure rules:
 
 - A malformed object, or an element description over the cap, gets **one** repair
-  attempt (the error and a schema reminder are added to the request). After
+  attempt (the error and a schema reminder are added to the request; for an
+  over-long element the message names it and tells the model to shorten it while
+  keeping its meaning, and a mandatory element is never to be removed). After
   that, an over-long description is dropped with a note and any other failure is
   `ExtractError::Malformed`. The error text is actionable: "I could not read a
   structured request from that message, so nothing was saved. Try a shorter
@@ -214,7 +216,9 @@ attachments are not used in guided mode (a fixed English note, `notes:
 run. A required workflow that is not installed or is unavailable stops the turn
 with a message that names it and lists the installed workflow IDs. A workflow
 that vanishes between the catalogue and the proposal is the not-found error that
-#193 adds (it lists the installed IDs), not `WorkflowChanged`; the harness never
+#193 adds (`WorkflowNotFound`; its `installed` list is an `Option`, so the harness
+lists the IDs when it is present and otherwise tells the user to open the
+Workflows page), not `WorkflowChanged`; the harness never
 falls back to another workflow.
 
 **Layout from the requested aspect ratio, nearest preset stated explicitly.**
@@ -259,7 +263,13 @@ falls back to another workflow.
    (source `user`). The checkpoint of the latest confirmed guided submission in
    the conversation is reused (`earlier_choice`) only when it was chosen by the
    user and is still installed; one that was `only_candidate`, or any other
-   source, is not carried over: the rule runs again and may ask.
+   source, is not carried over: the rule runs again and may ask. The earlier choice
+   is derived from the latest settled batch (`guided_resume.batch`): its effective
+   `parameters.checkpoint`, with the `checkpoint` entry of the batch's stored
+   `guided.selections`. It counts as the user's when that entry's source was
+   `user` or `earlier_choice` (a reuse of a user choice), or when the effective
+   checkpoint differs from the proposed one because the user edited it on the
+   card. An entry with source `only_candidate` never counts.
 5. A checkpoint named by an exact file name in the user's message is validated
    against the installed list; an unknown name is an error that lists the
    installed names.
@@ -296,10 +306,12 @@ compares each submitted value with the one the harness proposed.
 **The `guided` block.** Everything the harness knows that a card must show, and
 that the tool's `preview` therefore needs, travels in an optional `guided` object
 in the tool arguments, so that `preview` stays a pure function of the arguments
-(section 9). It holds `reading` (language and the labelled readings), `dropped`
-(items and reading fields dropped with their reasons), `notes` (fixed English
-notes such as `attachments_ignored`) and, for a run, the selections and the
-coverage report. Only the harness may author it: the two character tools and
+(section 9). It is one shape, every field optional: `reading` (`language` and the labelled
+readings such as `aspect_ratio` and `count`), `dropped` (items and reading fields
+dropped, each `{path, reason}`), `notes` (fixed English notes such as
+`attachments_ignored`) and, for a run only, `selections`, `coverage`, `rendered`
+and `profile_note`. The character tools use `reading`, `dropped` and `notes`;
+`submit_guided_variations` uses all of them. Only the harness may author it: the two character tools and
 `submit_guided_variations` list it in `harness_only_arguments`, which the runtime
 refuses from a model and removes from the schema it sends a model.
 
@@ -319,9 +331,10 @@ detected; the user sees the prompt on the card and can edit it.
   options of a question). The facts carry no coverage or omission list; those
   are shown only on the card.
 - Output: `{"wording": {...}, "reply": "..."}`. `wording` maps each slot to an
-  English prompt phrase of at most 160 bytes on one line, keyed by the element
-  id or palette name it came from. The harness uses a phrase only for a key that
-  exists; an unknown or missing key is dropped with a note and that slot keeps
+  English prompt phrase of at most 160 bytes on one line. The keys, matching
+  `PromptWording` in #198, are `summary`, `style_notes`, `elements.<id>`,
+  `palette.<name>`, `avoid.<n>` (the zero-based index in `spec.avoid`) and, for a
+  plain image, `prompt`. The harness uses a phrase only for a key that exists; an unknown or missing key is dropped with a note and that slot keeps
   the user's own words, reported as `wording: original`.
 - `reply` is at most 400 bytes of prose in the user's language that introduces
   the proposal or asks the one question. It must not start a line with a list
@@ -394,13 +407,13 @@ released together.
 - The mode applies to new turns. A confirmation card continues in the mode that
   authored it: a harness-authored call continues the pipeline, a model-authored
   call continues the loop.
-- The doctor gains an `assistant.mode` check that names the mode. In advanced
-  mode it fails only when the text model's tool capability is reported as
-  lacking (`Some(false)`, as #193 reports capabilities) and reports
-  `HealthStatus::Unknown` when the capability is unknown (`None`); it never
-  assumes. Guided mode must not require tool calling, so `role_check` for the
-  text role stops treating a missing tool capability as an error when the mode is
-  guided.
+- The doctor gains an `assistant.mode` check that names the mode. Doctor checks
+  report a `DoctorStatus` (`Ok`, `Warning`, `Error`, `Skipped`). Guided mode needs
+  no tools, so the check never looks at tool capability. In advanced mode
+  `supports_tools == Some(false)` (as #193 reports capabilities) is `Error` and
+  `None` (unknown) is `Warning`; it never assumes. The word "unknown" belongs to
+  the health payload only. `role_check` for the text role stops treating a
+  missing tool capability as an error when the mode is guided.
 
 ### 7. Model policy
 
@@ -508,7 +521,19 @@ conversation). It reads, filtered in SQL and newest first: the latest
 `create_character` or `update_character_spec` and the latest settled
 `submit_guided_variations` of the conversation. A pending question or
 clarification is the latest `harness.plan` or `harness.interpret` row with no
-later user message resolving it. The audit rows the pipeline writes use fixed
+later user message resolving it.
+
+**Crash recovery.** A process may stop after a confirmed `create_character` or
+`update_character_spec` wrote a spec and before the next card was opened.
+`GuidedResume` therefore reports `spec_pending_plan`: true when the latest settled
+spec write is newer than the latest `harness.plan` and `harness.interpret` rows.
+The next user message then does not run job A for a second character. The harness
+offers to continue, with one fixed English line ("Character 'Flann' was saved
+(spec version 1) but no run was proposed. Say 'continue' to review the run
+settings, or describe a different request.") and a structured
+`answer: {question: "continue", choice: "yes"}` button; a continue selects, words,
+renders and proposes from that spec and the interpretation stored with it. Any
+other message is a new request. The audit rows the pipeline writes use fixed
 values:
 
 | `tool` | `tool_call_id` | `decision` | `validation_outcome` | `decided_by` |
@@ -687,7 +712,8 @@ types, `docs/api.md` and the Characters section of `docs/architecture.md`.
 
 **Preview warnings and the `guided` block (new).** Both character tools gain an
 optional `guided` argument
-`{"language": "it", "dropped": [{"path": "...", "reason": "..."}], "notes": ["attachments_ignored"]}`
+`{"reading": {"language": "it"}, "dropped": [{"path": "...", "reason": "..."}], "notes": ["attachments_ignored"]}`
+(the shape of section 3, without the run-only fields)
 that only the harness may supply (they return `["guided"]` from the new
 `AssistantTool::harness_only_arguments`, and the runtime refuses it from a model
 and omits it from the schema it sends a model; it stays in the stored schema so
@@ -732,7 +758,9 @@ and `create_character`; the card lists the mandatory elements, palette names and
 avoid items, and the saved spec equals the confirmed card. #197 owns that
 fixture. (2) Zero elements for a 200-character description: `NoElements`, no
 card, nothing written. (3) An element over 12 words is repaired once, then
-dropped with a note, never trimmed. (4) A ratio `64:128` is read as 1:2 and `2:100`
+dropped with a note, never trimmed; the repair message names the element and asks
+for a shorter phrase. The Flann fixture test keeps the maul: it must still be in
+the saved spec, shortened by the repair if the first answer was too long. (4) A ratio `64:128` is read as 1:2 and `2:100`
 is dropped with a note. (5) Non-ASCII text gets `<category>-<n>` ids. (6) `earlier`
 is read together with the message. (7) Core unit tests for `avoid` validation,
 byte-identical serialisation of a spec without it, the `mandatory_removed`
@@ -807,8 +835,9 @@ pub fn estimate_clip_tokens(text: &str) -> u32;   // no tokenizer dependency
    `avoid` items. Avoid items come first (they are the user's), then the default
    terms in their original order.
 4. Budget. `CheckpointProfile` gains `#[serde(default, skip_serializing_if = "Option::is_none")] prompt_tokens: Option<u32>`,
-   the estimated tokens the positive and, separately, the negative prompt may
-   use for that checkpoint. `revision()` includes the key only when it is set, so
+   the estimated tokens the positive prompt may use for that checkpoint, and
+   a second optional `negative_prompt_tokens` does the same for the negative
+   prompt (see the worked estimate). `revision()` includes the key only when it is set, so
    every existing profile revision is unchanged. No profile or no
    `prompt_tokens`: no budget, nothing is dropped, `budget` fields are `None`,
    and the report still gives the used estimate. The shipped profiles set
@@ -849,17 +878,29 @@ counted with the estimator above:
 The positive prompt needs **202**, and the subject, frame and mandatory elements
 alone need 161. A budget of 150 (two chunks) would drop the maul, the most
 distinctive element, so the shipped value is 225 (three chunks): the whole prompt
-fits with 23 spare, and the negative (160) fits too. ComfyUI's `CLIPTextEncode`
-encodes long prompts as several 75-token chunks and concatenates them rather than
-truncating, so a prompt over one chunk is legal, only less sharp towards the end.
-The estimator over-counts real CLIP tokens, so 225 estimated tokens is under three
-real chunks. #198 may tune the figure, but its Flann unit test must keep all ten
-mandatory elements and the subject within budget, and `docs/packs.md` records the
-reason.
+fits with 23 spare. ComfyUI's `CLIPTextEncode` encodes long prompts as several
+75-token chunks and concatenates them rather than truncating, so a prompt over one
+chunk is legal, only less sharp towards the end. The estimator is conservative on
+common words (it counts a short common word as one token, and a long one as
+several, where CLIP often uses one), but ComfyUI breaks chunks on word boundaries,
+so the real capacity is slightly under 225 tokens, not exactly three full chunks.
+The Flann unit test therefore pins the compact element phrases it uses, so that a
+change of phrasing cannot silently push an element out. #198 may tune the figure,
+but its Flann test must keep all ten mandatory elements and the subject within
+budget, and `docs/packs.md` records the reason.
+
+The negative prompt has its own budget, `CheckpointProfile.negative_prompt_tokens`
+(new, optional, serialised only when set, shipped as 225). Its 160 estimated
+tokens occupy three chunks, the same count as the positive prompt. This matters
+because ComfyUI repeats the shorter conditioning to the least common multiple of
+the two lengths: a one-chunk negative against a three-chunk positive would be
+repeated three times, and a two-chunk one six. Keeping the negative within the
+same chunk count avoids that waste, and fitting it separately means a long avoid
+list never takes budget from the positive prompt.
 
 **Pack changes.** `workflows/packs/character-art/templates/concept-art.toml` and
 `turnaround.toml` (add `style`, keep `{{...}}` rules); `checkpoints.toml`
-(`prompt_tokens = 225` on both profiles). The SD 1.5 layouts are not touched (see
+(`prompt_tokens = 225` and `negative_prompt_tokens = 225` on both profiles). The SD 1.5 layouts are not touched (see
 the known limitation in section 3).
 
 **API (new).** `POST /api/v1/characters/{id}/specs/{version}/prompt` with
@@ -923,8 +964,9 @@ this conversation (`guided_resume`), else none; there is no `focus` field on the
 message request.
 
 **Message API (new).** `SendAssistantMessageRequest` gains
-`answer: Option<{question: "checkpoint", choice: String}>` (`choice` is an exact
-installed checkpoint name; the server checks it against the options it recomputes
+`answer: Option<{question: "checkpoint" | "continue", choice: String}>` (for
+`checkpoint`, `choice` is an exact installed checkpoint name; `continue` takes
+`yes`; the server checks it against the options it recomputes
 and answers 422 listing them when it is not one; `content` still carries the
 visible text of the reply). `AssistantMessageResponse` gains
 `question: Option<GuidedQuestion>` on the newest message only while a question is
@@ -943,6 +985,7 @@ pub struct GuidedResume {
     pub interpret: Option<HarnessRecord>,        // latest harness.interpret
     pub plan: Option<HarnessRecord>,             // latest harness.plan
     pub spec: Option<WrittenSpec>,               // latest settled create/update: { character_id, name, spec_version }
+    pub spec_pending_plan: bool,                 // a spec was written after the latest plan or interpret row
     pub batch: Option<SettledBatch>,             // latest settled submit_guided_variations: effective arguments + the selections
 }
 ```
@@ -1021,7 +1064,10 @@ pub struct GuidedResume {
    a proposal records `{state: "card", tool_call_id}`. Each of these stop messages
    ends with the "Already saved" line of section 9 when a spec was written in the
    turn. A free-text message while a question is pending is a new request and
-   abandons the question; only a structured `answer` resolves it.
+   abandons the question; only a structured `answer` resolves it. An `answer`
+   whose question is not the latest `harness.plan` row in state `question` (or, for
+   `continue`, whose spec is no longer pending) is a stale answer and gets 409
+   with the current state, never a re-run.
 
 **The harness tool (new): `submit_guided_variations`.** Registered with the
 other built-ins in `builtin_assistant_tools`, `requires_confirmation: true`,
@@ -1054,7 +1100,10 @@ derived seeds, and the model-validation outcome that #193 adds, shown verbatim a
 value in `arguments` differs from the proposed one, `prompt_edited` (the prompt no
 longer equals `guided.rendered.positive`), the coverage report, the aspect ratio
 statement, the dropped readings, the notes and the profile note. It is
-deterministic from the arguments and the confirmation ID. `invoke` delegates to
+deterministic from the arguments and the confirmation ID, except for the
+ComfyUI-dependent `model_check`, which like the existing `submit_variations`
+preview depends on what ComfyUI reports at preview time (the `guided` part never
+does). `invoke` delegates to
 the same code as `submit_variations` (extract its body into `pub(super)`
 functions; do not copy it), so batch creation, the idempotency key, replay and
 `outcome_unknown` are identical, and returns the same result shape.
@@ -1135,8 +1184,8 @@ settings and the portal Settings page.
   fixed part of the job A, job B and chat fallback requests; the `llm.context`
   check reports the largest next to the advanced `first_turn_request`, for the
   configured mode. The `assistant.mode` check and the `role_check` change are
-  specified in section 6 (`Some(false)` fails in advanced mode, `None` is
-  `HealthStatus::Unknown`).
+  specified in section 6 (`DoctorStatus::Error` for `Some(false)` and
+  `DoctorStatus::Warning` for `None` in advanced mode; nothing in guided mode).
 - **`revise`.** The focus is the character last written in the conversation
   (`guided_resume.spec`); without one the harness asks a plain clarification.
   Job A receives the focus spec. The harness authors `update_character_spec` with
@@ -1153,8 +1202,8 @@ settings and the portal Settings page.
 
 **Tests.** (1) The setting, its env override and the unknown-value error.
 (2) Advanced mode runs the existing loop with the catalogue message and refuses a
-text model whose tool capability is reported lacking, and reports unknown as
-unknown. (3) `revise` produces a diff card with a warning per removed mandatory
+text model whose tool capability is reported lacking, and reports unknown
+capability as a warning. (3) `revise` produces a diff card with a warning per removed mandatory
 element and a new spec version; `more` produces a new card with new seeds; both
 ask when they lack a character or a batch. (4) The doctor sizes both modes.
 (5) Hidden-tool calls are absent from the advanced history.
@@ -1199,7 +1248,11 @@ Rules, all deterministic and independent of the model:
    phrase from a closed table (`assistant/claims.rs`, data for **English and
    Italian only**, one entry per stem, lower-cased and matched at word starts),
    and the turn has no successful submission. Text: "No run was submitted in this
-   turn." A language without a table entry is covered by rule 1 and by the run
+   turn." A result with `ok: true`, a `run_id` and `in_progress: true` (the
+   submit results of #193) backs a "submitted" claim but not a "queued" or
+   "started" claim: the table marks each stem with the strongest state it needs,
+   and a "queued" or "started" stem is unbacked while every result is still
+   `in_progress`. A language without a table entry is covered by rule 1 and by the run
    card showing nothing; that is a stated limitation.
 
 The correction is appended, never merged into the model's text. Corrections are

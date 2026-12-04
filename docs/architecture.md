@@ -457,12 +457,14 @@ runs the open tool loop described above. The target:
   every request.
 - The setting `assistant.mode` (`guided` by default, or `advanced`) keeps the free
   tool loop available. GenAImage recommends models and never downloads
-  checkpoints. Delivery is split: #199a is the core pipeline, #199b the mode
-  setting, `revise` and `more`.
+  checkpoints. Delivery is split in two pull requests, released together: #199a
+  is the core pipeline (new character and plain-image requests, the checkpoint
+  question, the chat fallback), and #199b adds the `assistant.mode` setting, the
+  advanced-mode catalogue, doctor sizing, `revise` and `more`.
 - Pipeline state is rebuilt from the append-only audit through a dedicated store
-  query, so no migration is needed. Revising, `more`, a layout `profiles` field,
-  `step` stream events and an extraction or catalogue endpoint are not part of
-  this epic's first delivery.
+  query, so no migration is needed. Not part of this epic: a layout `profiles`
+  field, `step` stream events, and HTTP endpoints for extraction or the
+  catalogue.
 - The server attaches a visible correction to an assistant message that claims a
   submission no successful tool result backs, and the portal shows run cards
   driven by tool results only.
