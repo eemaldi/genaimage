@@ -59,6 +59,10 @@ ComfyUI image generation, assisted by local LLMs. Read
     was shown. Drop invalid items with a note; never coerce them. The
     assistant never chooses image inputs.
   - Never fall back between the text and vision model roles.
+  - A change to a shipped default prompt appends the new text's hash to its
+    `DEFAULT_HASH_HISTORY`; never edit or drop earlier entries. When two
+    branches change the same prompt, the second to merge keeps every entry in
+    release order with the merged text last ([architecture](docs/architecture.md)).
 - Never send a request the model's context window cannot hold: a local server
   truncates silently. The provider refuses it with `HarnessError::ContextWindow`
   (an actionable text that names `llm.context_window` and may be shown verbatim),

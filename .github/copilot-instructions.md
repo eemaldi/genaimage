@@ -23,7 +23,7 @@ model, node, seed, image, prompt or setting. LLM output is a proposal the user
 can edit and must explicitly confirm; the assistant never submits a run without
 that confirmation. An assistant tool that needs confirmation runs only after a
 decision bound to the reviewed `preview_token`; an interrupted invocation is
-`outcome_unknown` and never re-invoked; a tool's `preview` must be deterministic. Reconcile ambiguous prompt submissions against ComfyUI
+`outcome_unknown` and never re-invoked; a tool's `preview` must be deterministic. A change to a shipped default prompt appends its hash to `DEFAULT_HASH_HISTORY`. Reconcile ambiguous prompt submissions against ComfyUI
 queue/history, never blindly retry them. Preserve run records by creating new
 versions instead of overwriting, and when an operation fails after writing, say
 what was written. A technical success is not creative approval.
