@@ -1,12 +1,16 @@
 import { cleanup, render, screen } from '@testing-library/svelte';
-import { afterEach } from 'vitest';
-import { expect, it } from 'vitest';
-
-afterEach(cleanup);
+import { afterEach, beforeEach, expect, it } from 'vitest';
 import { parseAssistantJson } from '../api/client';
+import { setShowAdvanced } from '../ui/advanced';
 import ToolCallCard from './ToolCallCard.svelte';
 import { messageItems } from './model';
 import ToolResultCard from './ToolResultCard.svelte';
+
+beforeEach(() => setShowAdvanced(true));
+afterEach(() => {
+  cleanup();
+  setShowAdvanced(false);
+});
 
 it('renders tool argument markup as exact text', () => {
   const args = parseAssistantJson(
@@ -243,4 +247,70 @@ it('also guards live submit_run success values without a run ID', () => {
   expect(rendered.queryByText('Succeeded')).toBeNull();
   expect(rendered.getByText('Unknown outcome')).toBeTruthy();
   expect(rendered.getByText(/Check Jobs/)).toBeTruthy();
+});
+
+it('collapses a tool call and its result into one human line in Simple mode', () => {
+  setShowAdvanced(false);
+  const { container } = render(ToolResultCard, {
+    tool: 'list_checkpoints',
+    ok: true,
+    conversationId: 'conversation-1',
+    toolCallId: 'tool-1',
+    result: { checkpoints: [{}, {}, {}] },
+    callArguments: { limit: 10 },
+  });
+  expect(screen.getByText('Found 3 checkpoints.')).toBeTruthy();
+  expect(screen.queryByText('Tool result')).toBeNull();
+  expect(container.textContent).toContain('"limit": 10');
+});
+
+it('keeps a failure visible and plain in Simple mode', () => {
+  setShowAdvanced(false);
+  render(ToolResultCard, {
+    tool: 'get_character',
+    ok: false,
+    conversationId: 'conversation-1',
+    toolCallId: 'tool-1',
+    error: 'Character not found.',
+  });
+  expect(
+    screen.getAllByText(/Read a character: it failed\. Character not found\./)
+      .length,
+  ).toBeGreaterThan(0);
+});
+
+it('never shows a lost run as a success', () => {
+  const render_ = (advanced: boolean) => {
+    setShowAdvanced(advanced);
+    return render(ToolResultCard, {
+      tool: 'run_status',
+      ok: true,
+      conversationId: 'conversation-1',
+      toolCallId: 'tool-1',
+      result: { run_id: 'abcdef123456', status: 'lost', lost_reason: null },
+    });
+  };
+  render_(true);
+  expect(screen.getByText('Run lost')).toBeTruthy();
+  expect(screen.queryByText('Succeeded')).toBeNull();
+  expect(screen.getByText(/ComfyUI no longer holds this prompt/)).toBeTruthy();
+  cleanup();
+  render_(false);
+  expect(screen.getByText(/The run was lost\./)).toBeTruthy();
+});
+
+it('shows a compact call line in Simple mode and the raw row in Advanced mode', () => {
+  const props = {
+    toolCall: { id: 'tool-1', name: 'list_workflows', arguments: {} },
+    conversationId: 'conversation-1',
+  };
+  setShowAdvanced(false);
+  const simple = render(ToolCallCard, props);
+  expect(screen.getByText('Looking up the workflows…')).toBeTruthy();
+  expect(screen.queryByText('Tool call')).toBeNull();
+  simple.unmount();
+  setShowAdvanced(true);
+  render(ToolCallCard, props);
+  expect(screen.getByText('Tool call')).toBeTruthy();
+  expect(screen.getByText('list_workflows')).toBeTruthy();
 });

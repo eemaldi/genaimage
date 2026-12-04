@@ -13,7 +13,7 @@
   });
 </script>
 
-<h1>Assistant</h1>
+<h1>Chat</h1>
 {#if AssistantPanel}
   <AssistantPanel presentation="full" />
 {:else if failed}

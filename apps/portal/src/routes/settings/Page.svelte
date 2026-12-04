@@ -101,6 +101,15 @@
     clearApiKey = false;
     fieldErrors = {};
   }
+  function retryLoad() {
+    loading = true;
+    problem = undefined;
+    api
+      .getSettingsWithRevision()
+      .then(load)
+      .catch(showError)
+      .finally(() => (loading = false));
+  }
   onMount(() => {
     let mounted = true;
     api
@@ -273,6 +282,9 @@
 <h1>Settings</h1>
 {#if loading}<p>Loading settings…</p>{/if}
 {#if problem}<ProblemDetails {problem} />{/if}
+{#if problem && !settings && !loading}<Button onclick={retryLoad}
+    >Try again</Button
+  >{/if}
 {#if conflict && !draft}<Button onclick={reloadConflict} disabled={busy}
     >Reload settings for review</Button
   >{/if}

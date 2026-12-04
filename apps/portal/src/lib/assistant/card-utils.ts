@@ -399,7 +399,7 @@ export function toolCopy(tool: string, args?: unknown): CardCopy {
   return {
     ...shared,
     eyebrow: 'Run confirmation',
-    title: tool,
+    title: tool === 'submit_run' ? 'Submit run' : tool.replaceAll('_', ' '),
     notDone: 'Not submitted.',
     pending: 'Review every effective value before confirming.',
     confirm: 'Confirm run',

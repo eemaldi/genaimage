@@ -37,6 +37,32 @@ async fn store_png(api: &ApiHarness) -> UploadResponse {
 }
 
 #[tokio::test]
+async fn serves_the_verified_bytes_for_a_preview_of_an_attachment() {
+    let api = ApiHarness::start().await;
+    let stored = store_png(&api).await;
+    let response = api
+        .request(
+            Method::GET,
+            &format!("{UPLOADS}/{}/content", stored.upload_id),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), PNG);
+    for id in ["sha256:missing", &format!("sha256:{}", "0".repeat(64))] {
+        let response = api
+            .request(Method::GET, &format!("{UPLOADS}/{id}/content"))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_client_error());
+    }
+    api.shutdown().await;
+}
+
+#[tokio::test]
 async fn detects_image_types_and_deduplicates_content() {
     let api = ApiHarness::start().await;
     for (bytes, expected) in [

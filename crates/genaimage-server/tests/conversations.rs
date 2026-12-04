@@ -9,7 +9,7 @@ use genaimage_api::{
     client::{AssistantStreamEvent, Client, Error},
     AssistantChatContent, AssistantConversationDetailQuery, AssistantConversationListQuery,
     AssistantMessageRole, AssistantMessageStatus, CreateAssistantConversationRequest,
-    SendAssistantMessageRequest,
+    RenameAssistantConversationRequest, SendAssistantMessageRequest,
 };
 use genaimage_core::assistant::NewAssistantConversation;
 use genaimage_test_support::{FakeLlmEvent, FakeLlmScript, FakeLlmServer, FakeToolCallDelta};
@@ -553,6 +553,103 @@ async fn delete_removes_a_conversation() {
         .await
         .unwrap_err();
     assert_problem(error, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_first_message_titles_a_default_conversation_and_a_rename_survives() {
+    let (api, _llm) = configured(FakeLlmScript::default()).await;
+    let client = client(&api);
+    let conversation = create(&client, "New conversation").await;
+    let mut stream = client
+        .send_assistant_message(
+            &conversation.id,
+            &text_request("  Make me a   moody portrait of a lighthouse keeper standing in heavy rain at dusk "),
+        )
+        .await
+        .unwrap();
+    while stream.next().await.is_some() {}
+    let detail = client
+        .assistant_conversation(
+            &conversation.id,
+            &AssistantConversationDetailQuery::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        detail.title,
+        "Make me a moody portrait of a lighthouse keeper…"
+    );
+
+    let renamed = client
+        .rename_assistant_conversation(
+            &conversation.id,
+            &RenameAssistantConversationRequest {
+                title: "Keeper".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.title, "Keeper");
+    let mut stream = client
+        .send_assistant_message(&conversation.id, &text_request("Another message"))
+        .await
+        .unwrap();
+    while stream.next().await.is_some() {}
+    let page = client
+        .assistant_conversations(&AssistantConversationListQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(page.conversations[0].title, "Keeper");
+
+    for title in ["   ", &"x".repeat(121)] {
+        let error = client
+            .rename_assistant_conversation(
+                &conversation.id,
+                &RenameAssistantConversationRequest {
+                    title: title.to_string(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_problem(error, StatusCode::BAD_REQUEST);
+    }
+    let error = client
+        .rename_assistant_conversation(
+            "missing",
+            &RenameAssistantConversationRequest { title: "x".into() },
+        )
+        .await
+        .unwrap_err();
+    assert_problem(error, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_rename_to_the_default_title_is_kept_when_the_first_message_arrives() {
+    let (api, _llm) = configured(FakeLlmScript::default()).await;
+    let client = client(&api);
+    let conversation = create(&client, "Scratch").await;
+    client
+        .rename_assistant_conversation(
+            &conversation.id,
+            &RenameAssistantConversationRequest {
+                title: "New conversation".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut stream = client
+        .send_assistant_message(&conversation.id, &text_request("Draw a lighthouse"))
+        .await
+        .unwrap();
+    while stream.next().await.is_some() {}
+    let detail = client
+        .assistant_conversation(
+            &conversation.id,
+            &AssistantConversationDetailQuery::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail.title, "New conversation");
 }
 
 #[tokio::test]

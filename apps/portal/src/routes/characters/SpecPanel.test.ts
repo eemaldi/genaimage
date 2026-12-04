@@ -90,6 +90,13 @@ test('saves a new version based on the one being edited, with one key', async ()
   expect(await screen.findByText(/Saved as version 2/)).toBeTruthy();
 });
 
+test('names the summary and style notes once each', () => {
+  show();
+  expect(screen.getAllByText('Summary')).toHaveLength(1);
+  expect(screen.getAllByText('Style notes')).toHaveLength(1);
+  expect(screen.getByRole('group', { name: 'Elements' })).toBeTruthy();
+});
+
 test('shows validation problems and writes nothing', async () => {
   const user = userEvent.setup();
   show();

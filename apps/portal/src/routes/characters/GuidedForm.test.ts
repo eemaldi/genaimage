@@ -169,6 +169,26 @@ test('offers layouts by label and keeps advanced settings collapsed', async () =
   expect(details.open).toBe(false);
 });
 
+test('keeps layout, view and the profile details behind disclosures', async () => {
+  const user = userEvent.setup();
+  show();
+  const layout = await loaded();
+  const more = layout.closest('details')!;
+  expect(more.open).toBe(false);
+  expect(more.querySelector('summary')?.textContent).toMatch(
+    /^Layout and view/,
+  );
+  await user.selectOptions(
+    screen.getByLabelText('Checkpoint'),
+    'sd_xl_base_1.0.safetensors',
+  );
+  const sets = screen.getByText(/Sets steps 30, cfg 7/).closest('details')!;
+  expect(sets.open).toBe(false);
+  expect(sets.querySelector('summary')?.textContent).toMatch(/What .* sets/);
+  const primary = screen.getByLabelText('Prompt');
+  expect(primary.closest('details')).toBeNull();
+});
+
 test('offers a profile only for an exact checkpoint match', async () => {
   const user = userEvent.setup();
   show();

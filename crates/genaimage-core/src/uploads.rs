@@ -114,6 +114,15 @@ impl UploadStore {
         verify_image(&directory, metadata).await
     }
 
+    /// The verified bytes of a stored upload, for a preview of what the user attached.
+    pub async fn read(&self, id: &str) -> Result<Option<(UploadMetadata, Vec<u8>)>, UploadError> {
+        let Some(metadata) = self.metadata(id).await? else {
+            return Ok(None);
+        };
+        let bytes = self.verified_bytes(&metadata).await?;
+        Ok(Some((metadata, bytes)))
+    }
+
     /// Return the exact bytes that were verified, not a path to reopen later.
     pub(crate) async fn verified_bytes(
         &self,

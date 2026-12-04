@@ -270,6 +270,14 @@ impl ConversationService {
             .await
     }
 
+    pub async fn rename_conversation(
+        &self,
+        conversation_id: &str,
+        title: &str,
+    ) -> Result<AssistantConversation> {
+        self.store.rename(conversation_id, title).await
+    }
+
     pub async fn list_conversations(
         &self,
         query: AssistantConversationListQuery,

@@ -411,7 +411,10 @@
       {/each}
     </ul>
   {:else if !$list.loading && !$list.error}
-    <p>No runs match these filters on this page.</p>
+    <p>
+      No runs match these filters on this page. Submit one from Generate or Chat
+      and it appears here.
+    </p>
   {/if}
   {#if cursor || $list.next}
     <nav class="row-heading" aria-label="Run pages">

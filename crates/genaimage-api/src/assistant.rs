@@ -8,6 +8,13 @@ pub struct CreateAssistantConversationRequest {
     pub title: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameAssistantConversationRequest {
+    #[schema(min_length = 1, max_length = 120)]
+    pub title: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AssistantConversationListQuery {

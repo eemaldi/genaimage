@@ -14,6 +14,10 @@ const DEFAULT_PAGE_LIMIT: usize = 50;
 const MAX_PAGE_LIMIT: usize = 100;
 const DEFAULT_MESSAGE_LIMIT: usize = 200;
 const MAX_MESSAGE_LIMIT: usize = 500;
+const MAX_TITLE_CHARS: usize = 120;
+const MAX_DERIVED_TITLE_CHARS: usize = 48;
+/// The placeholder title the portal gives a conversation until its first message names it.
+pub const DEFAULT_CONVERSATION_TITLE: &str = "New conversation";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -401,6 +405,16 @@ impl ConversationStore {
     ) -> Result<AssistantConversationDetail> {
         let id = conversation_id.to_owned();
         self.call(move |repository| get(&repository, &id, message_limit))
+            .await
+    }
+
+    pub async fn rename(
+        &self,
+        conversation_id: &str,
+        title: &str,
+    ) -> Result<AssistantConversation> {
+        let (id, title) = (conversation_id.to_owned(), title.to_owned());
+        self.call(move |repository| rename(&repository, &id, &title))
             .await
     }
 
@@ -1145,6 +1159,31 @@ fn parse_json_optional(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<s
         .transpose()
 }
 
+fn rename(
+    repository: &RunRepository,
+    conversation_id: &str,
+    title: &str,
+) -> Result<AssistantConversation> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
+        return Err(HarnessError::InvalidConversationRequest(format!(
+            "Conversation title must be between 1 and {MAX_TITLE_CHARS} characters."
+        )));
+    }
+    repository.guarded(|connection| {
+        let changed = connection.execute(
+            "UPDATE assistant_conversations SET title = ?2, title_renamed = 1 WHERE id = ?1",
+            params![conversation_id, title],
+        )?;
+        if changed == 0 {
+            return Err(HarnessError::ConversationNotFound {
+                conversation_id: conversation_id.to_owned(),
+            });
+        }
+        load_conversation(connection, conversation_id)
+    })
+}
+
 fn create(
     repository: &RunRepository,
     new: NewAssistantConversation,
@@ -1329,8 +1368,37 @@ fn append_message(
             "UPDATE assistant_conversations SET updated_at = ?2 WHERE id = ?1",
             params![conversation_id, now],
         )?;
+        if let Some(title) = derived_title(&message) {
+            connection.execute(
+                "UPDATE assistant_conversations SET title = ?2
+                 WHERE id = ?1 AND title_renamed = 0 AND title = ?3",
+                params![conversation_id, title, DEFAULT_CONVERSATION_TITLE],
+            )?;
+        }
         load_message(connection, &id)
     })
+}
+
+fn derived_title(message: &NewAssistantMessage) -> Option<String> {
+    let ChatMessage::User(parts) = &message.content else {
+        return None;
+    };
+    let text = parts.iter().find_map(|part| match part {
+        ChatContent::Text(text) if !text.trim().is_empty() => Some(text),
+        _ => None,
+    })?;
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = words.chars();
+    let head = chars
+        .by_ref()
+        .take(MAX_DERIVED_TITLE_CHARS)
+        .collect::<String>();
+    if chars.next().is_none() {
+        return Some(head);
+    }
+    let cut = head.rfind(' ').filter(|at| *at > 16).unwrap_or(head.len());
+    let trimmed = head[..cut].trim_end_matches(|c: char| c.is_ascii_punctuation() || c == ' ');
+    Some(format!("{trimmed}…"))
 }
 
 fn validate_message(message: &NewAssistantMessage) -> Result<()> {

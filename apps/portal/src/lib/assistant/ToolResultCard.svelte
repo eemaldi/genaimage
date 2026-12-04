@@ -13,6 +13,9 @@
     runOutputs,
     submittedRunIds,
   } from './run-outputs';
+  import { showAdvanced } from '../ui/advanced';
+  import { lostCopy } from '../lost';
+  import { resultSummary } from './tool-summary';
   import OutputThumbnails from './OutputThumbnails.svelte';
   import type { OutputRef } from './output-refs';
 
@@ -21,6 +24,7 @@
     ok,
     result,
     error,
+    callArguments,
   }: {
     tool: string;
     ok?: boolean;
@@ -28,6 +32,7 @@
     toolCallId: string;
     result?: unknown;
     error?: string;
+    callArguments?: unknown;
   } = $props();
 
   const record = $derived(asRecord(result));
@@ -68,8 +73,21 @@
   const resultJson = $derived(
     result === undefined ? '' : formatExactJson(result),
   );
+  const lost = $derived(
+    tool === 'run_status' && confirmed && record?.status === 'lost',
+  );
   const outcome = $derived(
-    confirmed ? 'Succeeded' : failed ? 'Failed' : 'Unknown outcome',
+    lost
+      ? 'Run lost'
+      : confirmed
+        ? 'Succeeded'
+        : failed
+          ? 'Failed'
+          : 'Unknown outcome',
+  );
+  const summary = $derived(resultSummary(tool, ok, result, error));
+  const argumentsJson = $derived(
+    callArguments === undefined ? '' : formatExactJson(callArguments),
   );
   const notes = $derived(
     Array.isArray(record?.truncation_notes)
@@ -82,16 +100,28 @@
 
 <details
   class:failed
-  class:succeeded={confirmed}
-  class:unknown={!confirmed && !failed}
+  class:succeeded={confirmed && !lost}
+  class:unknown={(!confirmed && !failed) || lost}
+  class:simple={!$showAdvanced}
   class="tool-card"
 >
   <summary>
-    <span class="eyebrow">Tool result</span>
-    <strong>{tool}</strong>
-    <span class="outcome">{outcome}</span>
+    {#if $showAdvanced}
+      <span class="eyebrow">Tool result</span>
+      <strong>{tool}</strong>
+      <span class="outcome">{outcome}</span>
+    {:else}
+      <span class="human" class:error-text={failed}>{summary}</span>
+    {/if}
   </summary>
   <div class="tool-body" aria-live="polite">
+    {#if lost}<p role="status">
+        {lostCopy({ lost_reason: record?.lost_reason as never })}
+      </p>{/if}
+    {#if argumentsJson && !$showAdvanced}<p class="label">
+        Arguments (exact JSON)
+      </p>
+      <pre><code>{argumentsJson}</code></pre>{/if}
     {#if error}<p class="error-text" role="alert">{error}</p>{/if}
     {#if !confirmed && !failed && !error}<p class="error-text" role="alert">
         The run outcome is unknown. Check Jobs.
@@ -153,6 +183,15 @@
     gap: var(--space-2);
     padding: var(--space-3);
     cursor: pointer;
+  }
+  .human {
+    font-size: var(--text-small);
+  }
+  .simple .human:not(.error-text) {
+    color: var(--muted);
+  }
+  .simple summary {
+    padding: var(--space-2) var(--space-3);
   }
   .outcome {
     margin-inline-start: auto;

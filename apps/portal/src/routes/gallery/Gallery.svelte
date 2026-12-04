@@ -387,7 +387,10 @@
       canLoad={!!cursor && !busy && !problem}
     />{/key}
 {:else if !busy && !problem}
-  <p>No saved outputs match these filters.</p>
+  <p>
+    No saved outputs match these filters. An output appears here once ComfyUI
+    has confirmed its run.
+  </p>
 {/if}
 {#if busy}<p role="status">Loading outputs…</p>
 {:else if cursor && !problem}<Button onclick={() => more?.()}

@@ -14,7 +14,8 @@ use crate::{
     AssistantMessageStartedEvent, AssistantTerminalEvent, AssistantToolAuditQuery,
     AssistantToolAuditResponse, AssistantToolCallEvent, AssistantToolResultEvent,
     CreateAssistantConversationRequest, PromptAssistRequest, PromptAssistResponse,
-    SendAssistantMessageRequest, SuggestWorkflowRequest, SuggestWorkflowResponse,
+    RenameAssistantConversationRequest, SendAssistantMessageRequest, SuggestWorkflowRequest,
+    SuggestWorkflowResponse,
 };
 
 pub enum AssistantStreamEvent {
@@ -205,6 +206,18 @@ impl Client {
         )
         .await?;
         Ok(())
+    }
+
+    pub async fn rename_assistant_conversation(
+        &self,
+        id: &str,
+        body: &RenameAssistantConversationRequest,
+    ) -> Result<AssistantConversationResponse, Error> {
+        self.json(
+            self.request(Method::PATCH, &["assistant", "conversations", id])?
+                .json(body),
+        )
+        .await
     }
 
     pub async fn delete_assistant_conversation(&self, id: &str) -> Result<(), Error> {

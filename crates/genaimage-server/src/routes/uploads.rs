@@ -173,14 +173,61 @@ pub(super) async fn metadata(
         .metadata(&id)
         .await
         .map_err(storage_problem)?
-        .ok_or_else(|| {
-            Problem::new(
-                StatusCode::NOT_FOUND,
-                "Upload not found.",
-                "Use an ID returned by the uploads API, or upload the reference again.",
-            )
-        })?;
+        .ok_or_else(upload_not_found)?;
     Ok(Json(response(stored)))
+}
+
+#[utoipa::path(
+    get, path = "/uploads/{id}/content",
+    operation_id = "uploads_content",
+    tag = "uploads",
+    description = "Read the verified bytes of an upload, so a client can preview an image the user attached. The assistant never chooses image inputs from this endpoint.",
+    params(("id" = String, Path, description = "Upload ID")),
+    responses(
+        (status = 200, body = Vec<u8>, content_type = "image/png", description = "The upload, served with its detected PNG, JPEG or WebP media type.", headers(("ETag" = String), ("Cache-Control" = String))),
+        (status = 400, description = "Problem details", body = genaimage_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Problem details", body = genaimage_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Problem details", body = genaimage_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 408, description = "Problem details", body = genaimage_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 413, description = "Problem details", body = genaimage_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 421, description = "Problem details", body = genaimage_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 500, description = "Problem details", body = genaimage_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Problem details", body = genaimage_api::ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+pub(super) async fn content(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<impl IntoResponse, Problem> {
+    let Path(id) = path.map_err(|error| {
+        Problem::invalid_path(error, "Use the Location returned by the uploads API.")
+    })?;
+    let (metadata, bytes) = state
+        .harness()
+        .uploads()
+        .read(&id)
+        .await
+        .map_err(storage_problem)?
+        .ok_or_else(upload_not_found)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, metadata.media_type),
+            (header::ETAG, format!("\"{}\"", metadata.sha256)),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable".into(),
+            ),
+        ],
+        bytes,
+    ))
+}
+
+fn upload_not_found() -> Problem {
+    Problem::new(
+        StatusCode::NOT_FOUND,
+        "Upload not found.",
+        "Use an ID returned by the uploads API, or upload the reference again.",
+    )
 }
 
 fn response(stored: UploadMetadata) -> UploadResponse {

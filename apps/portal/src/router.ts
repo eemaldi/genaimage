@@ -34,7 +34,6 @@ const routes: Route[] = [
   { pattern: '/workflows', component: Workflows },
   { pattern: '/workflows/import', component: WorkflowImport },
   { pattern: '/workflows/:id', component: WorkflowDetail },
-  { pattern: '/assistant', component: Assistant },
   { pattern: '/diagnostics', component: Diagnostics },
   { pattern: '/models', component: Models },
   { pattern: '/settings', component: Settings },
@@ -48,9 +47,10 @@ export function matchHash(hash: string): RouteProps & {
   path: string;
   pattern?: string;
 } {
-  const [path = '/', ...queryParts] = (hash.replace(/^#/, '') || '/').split(
-    '?',
-  );
+  const [requested = '/', ...queryParts] = (
+    hash.replace(/^#/, '') || '/'
+  ).split('?');
+  const path = requested === '/assistant' ? '/' : requested;
   const query = new URLSearchParams(queryParts.join('?'));
   for (const route of routes) {
     const segments = path.split('/');
