@@ -1,4 +1,5 @@
 <script lang="ts">
+  import StatusBadge from '../../lib/ui/StatusBadge.svelte';
   import {
     formatBytes,
     isRunning,
@@ -12,7 +13,7 @@
   const state = $derived(
     Object.hasOwn(pullStates, pull.state)
       ? pullStates[pull.state]
-      : { label: 'Unknown state', icon: '?' },
+      : { label: 'Unknown state', tone: 'warning' as const },
   );
   const bytesText = $derived.by(() => {
     if (pull.completed_bytes == null) return '';
@@ -28,9 +29,7 @@
 
 <div class="pull-progress">
   <p>
-    <span class="badge"
-      ><span aria-hidden="true">{state.icon}</span> {state.label}</span
-    >
+    <StatusBadge tone={state.tone} label={state.label} />
     {pull.status}{pull.layer ? ` (layer ${pull.layer})` : ''}
   </p>
   {#if bytesText}<p>{bytesText}</p>{/if}
@@ -44,10 +43,6 @@
 <style>
   .pull-progress p {
     margin-block: var(--space-1);
-  }
-  .badge {
-    font-weight: var(--weight-strong);
-    margin-inline-end: var(--space-2);
   }
   progress {
     inline-size: 100%;

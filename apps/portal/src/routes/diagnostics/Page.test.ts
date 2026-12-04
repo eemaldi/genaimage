@@ -88,7 +88,7 @@ test('an unexpected status is never shown as ok', () => {
   const item = document.querySelector<HTMLElement>('[data-check="gpu"]')!;
   expect(item.textContent).toContain('Unknown status');
   expect(item.textContent).not.toMatch(/\bOK\b/);
-  expect(item.className).toContain('error');
+  expect(item.getAttribute('data-tone')).toBe('danger');
   expect(summarise(checks).errors).toBe(1);
 });
 

@@ -3,6 +3,7 @@
   import { api } from '../../lib/api/client';
   import { navigateHash } from '../../navigation';
   import Button from '../../lib/ui/Button.svelte';
+  import StatusBadge from '../../lib/ui/StatusBadge.svelte';
   import ProblemDetails, {
     type Problem,
   } from '../../lib/ui/ProblemDetails.svelte';
@@ -94,6 +95,18 @@
         : `The LLM at ${llmUrl || 'no URL'} was not verified with a chosen text model.`,
     ].filter(Boolean),
   );
+
+  const doneLabels = new Set(['Ran', 'Done', 'Saved']);
+  const attentionLabels = new Set([
+    'Verified on the running server only',
+    'Changed since saved',
+    'Restart required',
+    'Restart state unconfirmed',
+  ]);
+  function stepTone(label: string) {
+    if (doneLabels.has(label)) return 'success';
+    return attentionLabels.has(label) ? 'warning' : 'neutral';
+  }
 
   function stepStatus(id: StepId): string {
     switch (id) {
@@ -246,9 +259,10 @@
           <li data-reason={reason.code}>
             <p>
               <strong>{reason.summary}</strong>
-              <span class="setup-badge"
-                >{reason.blocking ? 'Blocking' : 'Advice'}</span
-              >
+              <StatusBadge
+                tone={reason.blocking ? 'danger' : 'info'}
+                label={reason.blocking ? 'Blocking' : 'Advice'}
+              />
             </p>
             {#each reason.items ?? [] as item, at (at)}<p>{item}</p>{/each}
             {#if reason.fix}<p class="setup-fix">
@@ -283,7 +297,10 @@
         <li aria-current={item.id === step ? 'step' : undefined}>
           <span class="setup-step-number">{at + 1}</span>
           {item.label}
-          <span class="setup-badge">{stepStatus(item.id)}</span>
+          <StatusBadge
+            tone={stepTone(stepStatus(item.id))}
+            label={stepStatus(item.id)}
+          />
         </li>
       {/each}
     </ol>
@@ -408,13 +425,6 @@
   :global(.setup-steps li[aria-current='step']) {
     border-width: 2px;
     font-weight: 600;
-  }
-  :global(.setup-badge) {
-    padding: 0.125rem 0.5rem;
-    background: var(--subtle);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    font-size: var(--text-small);
   }
   :global(.setup-list) {
     list-style: none;

@@ -11,6 +11,12 @@
   --focus: #175caa;
   --danger: #8b2e26;
   --danger-surface: #fff0eb;
+  --success: #14613a;
+  --success-surface: #e6f5ec;
+  --warning: #7a4a00;
+  --warning-surface: #fff4d6;
+  --info: #1b4f9c;
+  --info-surface: #e8f0fc;
   --shadow-raised: 0 0.5rem 1.5rem #14282026;
   --scrim: #071611a6;
 
@@ -20,14 +26,21 @@
   --space-4: 1rem;
   --space-5: 1.5rem;
   --space-6: 2rem;
+  --space-7: 3rem;
+  --stack-tight: var(--space-2);
+  --stack-default: var(--space-4);
+  --stack-section: var(--space-6);
   --radius-control: 0.375rem;
   --radius-panel: 0.75rem;
   --font-ui: system-ui, sans-serif;
   --font-code: ui-monospace, monospace;
   --text-small: 0.875rem;
   --text-body: 1rem;
+  --text-heading: 1.5rem;
+  --text-subheading: 1.125rem;
   --text-title: clamp(1.75rem, 4vw, 2.5rem);
   --weight-strong: 650;
+  --leading-heading: 1.3;
   --leading-body: 1.5;
   --leading-title: 1.2;
   --motion-feedback: 120ms;
@@ -54,6 +67,12 @@
     --focus: #a4caff;
     --danger: #ffb9aa;
     --danger-surface: #422622;
+    --success: #8fe0ae;
+    --success-surface: #1b3a2b;
+    --warning: #f2cb7a;
+    --warning-surface: #3d3010;
+    --info: #a9c9ff;
+    --info-surface: #1f3252;
     --shadow-raised: 0 0.5rem 1.5rem #0008;
   }
 }

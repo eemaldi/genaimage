@@ -46,5 +46,13 @@ it.each([
     check('danger', 'danger-surface', 4.5);
     check('focus', 'danger-surface', 3);
     check('border', 'danger-surface', 3);
+    for (const tone of ['success', 'warning', 'info']) {
+      check(tone, 'surface', 4.5);
+      check(tone, 'canvas', 4.5);
+      check(tone, `${tone}-surface`, 4.5);
+      check('ink', `${tone}-surface`, 4.5);
+      check('focus', `${tone}-surface`, 3);
+      check('border', `${tone}-surface`, 3);
+    }
   },
 );

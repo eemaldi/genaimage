@@ -4,6 +4,7 @@
   import Button from '../../lib/ui/Button.svelte';
   import Dialog from '../../lib/ui/Dialog.svelte';
   import Input from '../../lib/ui/Input.svelte';
+  import StatusBadge from '../../lib/ui/StatusBadge.svelte';
   import ProblemDetails, {
     type Problem,
   } from '../../lib/ui/ProblemDetails.svelte';
@@ -300,9 +301,7 @@
         <li data-role={role.role}>
           <strong>{role.role === 'text' ? 'Text' : 'Vision'} model:</strong>
           {role.model ?? 'none'}
-          <span class="badge"
-            ><span aria-hidden="true">{state.icon}</span> {state.label}</span
-          >
+          <StatusBadge tone={state.tone} label={state.label} />
           {#if role.state === 'missing' && role.model && models.pull_supported}
             {@const wanted = role.model}
             <Button
@@ -391,7 +390,7 @@
   {/if}
   <ul class="pulls">
     {#each pulls as pull (pull.id)}
-      <li data-pull={pull.id}>
+      <li class="ui-card" data-pull={pull.id}>
         <h3><code>{pull.name}</code></h3>
         {#if unknown[pull.id]}
           <p>
@@ -444,15 +443,6 @@
     padding: 0;
     display: grid;
     gap: var(--space-3);
-  }
-  .pulls li {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    padding: var(--space-3) var(--space-4);
-  }
-  .badge {
-    font-weight: var(--weight-strong);
-    margin-inline: var(--space-2);
   }
   table {
     border-collapse: collapse;

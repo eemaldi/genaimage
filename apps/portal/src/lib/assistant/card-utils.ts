@@ -1,5 +1,22 @@
 import { buildProposalGenerateUrl } from '../../routes/generate/share';
 import { formatExactJson } from '../api/client';
+import type { Tone } from '../ui/StatusBadge.svelte';
+
+const confirmationBadges: Record<string, { label: string; tone: Tone }> = {
+  pending: { label: 'Pending', tone: 'warning' },
+  invoking: { label: 'Running', tone: 'info' },
+  succeeded: { label: 'Succeeded', tone: 'success' },
+  failed: { label: 'Failed', tone: 'danger' },
+  rejected: { label: 'Rejected', tone: 'neutral' },
+  expired: { label: 'Expired', tone: 'neutral' },
+  outcome_unknown: { label: 'Outcome unknown', tone: 'warning' },
+};
+
+export function confirmationStatusBadge(status: string) {
+  return Object.hasOwn(confirmationBadges, status)
+    ? confirmationBadges[status]
+    : { label: status, tone: 'warning' as Tone };
+}
 
 export type RunProposal = {
   workflow_id: string;

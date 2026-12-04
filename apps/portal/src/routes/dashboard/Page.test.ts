@@ -131,6 +131,16 @@ describe('dashboard', () => {
       within(cards[1]).getByText('Start ComfyUI and check Settings.'),
     ).toBeTruthy();
     expect(within(cards[1]).getByText('Unavailable')).toBeTruthy();
+    expect(cards.map((card) => card.getAttribute('data-tone'))).toEqual([
+      'success',
+      'danger',
+      'neutral',
+    ]);
+    expect(
+      cards[1].querySelector('.ui-badge [aria-hidden="true"]')?.textContent,
+    ).not.toBe(
+      cards[0].querySelector('.ui-badge [aria-hidden="true"]')?.textContent,
+    );
     status.set('reconnecting');
     await vi.waitFor(() =>
       expect(screen.getByText(/Live updates offline/)).toBeTruthy(),
@@ -159,7 +169,7 @@ it('merges live runs into the snapshot and links unknown submissions to reconcil
     ).getAttribute('aria-live'),
   ).toBe('polite');
   expect(
-    screen.getByText('Needs reconciliation', { selector: 'strong' }),
+    screen.getByText('Needs reconciliation', { selector: '.ui-badge' }),
   ).toBeTruthy();
   expect(
     screen.getByRole('link', { name: 'Go to Jobs' }).getAttribute('href'),
@@ -168,7 +178,7 @@ it('merges live runs into the snapshot and links unknown submissions to reconcil
     run: makeRun('a', 'completed', '2026-01-01T10:02:00Z'),
   });
   expect(
-    await screen.findByText('Completed', { selector: 'strong' }),
+    await screen.findByText('Completed', { selector: '.ui-badge' }),
   ).toBeTruthy();
   expect(
     screen.queryByText(/Unknown submissions need reconciliation/),
@@ -178,7 +188,7 @@ it('merges live runs into the snapshot and links unknown submissions to reconcil
 it('shows empty states and problem details with the API recovery hint', async () => {
   mount();
   await screen.findByText(/No runs yet/);
-  expect(screen.getByText('No outputs yet.')).toBeTruthy();
+  expect(screen.getByText('No outputs yet')).toBeTruthy();
   cleanup();
   fake.health.mockRejectedValue(
     new ApiProblemError({
@@ -227,9 +237,9 @@ it('buffers live runs during snapshots and resynchronises all sections', async (
     next_cursor: null,
   });
   expect(
-    await screen.findByText('Running', { selector: 'strong' }),
+    await screen.findByText('Running', { selector: '.ui-badge' }),
   ).toBeTruthy();
-  expect(screen.getByText('Completed', { selector: 'strong' })).toBeTruthy();
+  expect(screen.getByText('Completed', { selector: '.ui-badge' })).toBeTruthy();
   expect(fake.listRuns.mock.calls[0][0]).toEqual({ limit: 50 });
   const calls = [
     fake.health.mock.calls.length,

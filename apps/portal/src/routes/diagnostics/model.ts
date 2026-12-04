@@ -1,8 +1,8 @@
+import type { Tone } from '../../lib/ui/StatusBadge.svelte';
 import type { components } from '../../lib/api/schema';
 
 export type DoctorReport = components['schemas']['DoctorReport'];
 export type DoctorCheck = components['schemas']['DoctorCheck'];
-export type Tone = 'ok' | 'warning' | 'error' | 'skipped';
 
 export const DOCTOR_CHECK_IDS = [
   'server',
@@ -80,10 +80,10 @@ export function checkLabel(id: string): string {
 }
 
 const statuses: Record<string, { label: string; icon: string; tone: Tone }> = {
-  ok: { label: 'OK', icon: '✓', tone: 'ok' },
+  ok: { label: 'OK', icon: '✓', tone: 'success' },
   warning: { label: 'Warning', icon: '!', tone: 'warning' },
-  error: { label: 'Error', icon: '✕', tone: 'error' },
-  skipped: { label: 'Skipped', icon: '–', tone: 'skipped' },
+  error: { label: 'Error', icon: '✕', tone: 'danger' },
+  skipped: { label: 'Skipped', icon: '–', tone: 'neutral' },
 };
 
 /** Anything the server did not name as `ok` is never shown as healthy. */
@@ -91,7 +91,7 @@ export function describeCheckStatus(status: string) {
   return (
     Object.hasOwn(statuses, status)
       ? statuses[status]
-      : { label: 'Unknown status', icon: '?', tone: 'error' as Tone }
+      : { label: 'Unknown status', icon: '?', tone: 'danger' as Tone }
   ) satisfies { label: string; icon: string; tone: Tone };
 }
 

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { api } from '../../lib/api/client';
   import Button from '../../lib/ui/Button.svelte';
+  import StatusBadge from '../../lib/ui/StatusBadge.svelte';
   import ProblemDetails, {
     type Problem,
   } from '../../lib/ui/ProblemDetails.svelte';
@@ -122,11 +123,14 @@
             <p>
               <strong>{service.label}</strong>
               <code>{service.url}</code>
-              <span class="setup-badge">{service.status.replace('_', ' ')}</span
-              >
-              {#if service.configured}<span class="setup-badge"
-                  >currently configured</span
-                >{/if}
+              <StatusBadge
+                tone={service.status === 'found' ? 'success' : 'warning'}
+                label={service.status.replace('_', ' ')}
+              />
+              {#if service.configured}<StatusBadge
+                  tone="info"
+                  label="currently configured"
+                />{/if}
             </p>
             <p>{service.detail}</p>
             {#if service.version || service.flavour}

@@ -28,8 +28,10 @@
     sourceLabel,
     toolCopy,
     type RunPins,
+    confirmationStatusBadge,
   } from './card-utils';
   import type { Confirmation } from './model';
+  import StatusBadge from '../ui/StatusBadge.svelte';
   import UploadValue from './UploadValue.svelte';
 
   let {
@@ -559,10 +561,7 @@
       <p class="eyebrow">{copy.eyebrow}</p>
       <h3 id={`${uid}-title`}>{copy.title}</h3>
     </div>
-    <span
-      class:danger={status === 'failed' || status === 'outcome_unknown'}
-      class="status">{status}</span
-    >
+    <StatusBadge {...confirmationStatusBadge(status)} />
   </header>
 
   <div class="confirmation-body">
@@ -1103,10 +1102,6 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }
-  .status {
-    text-transform: capitalize;
-  }
-  .danger,
   .error-text {
     color: var(--danger);
   }
