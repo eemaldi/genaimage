@@ -1262,6 +1262,7 @@ fn is_state_conflict(error: &HarnessError) -> bool {
         error,
         HarnessError::WorkflowChanged
             | HarnessError::WorkflowNotFound { .. }
+            | HarnessError::ModelFilesMissing(_)
             | HarnessError::SourceWorkflowChanged { .. }
             | HarnessError::CheckpointProfileChanged
             | HarnessError::CharacterSpecConflict { .. }

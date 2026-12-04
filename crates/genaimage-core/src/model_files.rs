@@ -15,7 +15,7 @@ use crate::{
 
 const MAX_LISTED_FILES: usize = 20;
 
-const NOT_APPLICABLE: &str = "No model file is selected through a parameter. Loader nodes written into the workflow graph are not checked.";
+const NOT_APPLICABLE: &str = "No model file is selected through a parameter. Loader nodes written into the workflow graph, and inputs named *_name that are not recognised as model files, are not checked.";
 const NOT_ASKED: &str = "ComfyUI could not be asked for its model lists.";
 const MODEL_FILE_EXTENSIONS: &[&str] = &[
     ".safetensors",
@@ -25,6 +25,10 @@ const MODEL_FILE_EXTENSIONS: &[&str] = &[
     ".bin",
     ".gguf",
     ".sft",
+    ".onnx",
+    ".engine",
+    ".yaml",
+    ".sam",
 ];
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -262,5 +266,46 @@ impl Harness {
             eprintln!("model file check not performed: {detail}");
         }
         check_model_files(files, info.as_ref().map_err(|_| NOT_ASKED))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn file(class: &str, input: &str, value: &str) -> SelectedModelFile {
+        SelectedModelFile {
+            parameter: input.to_owned(),
+            value: value.to_owned(),
+            class: class.to_owned(),
+            input: input.to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_uncovered_input_that_lists_model_files_is_not_performed() {
+        let info =
+            json!({"CustomNode": {"input": {"required": {"weights_name": [["a.onnx"], {}]}}}});
+        let report = check_model_files(
+            vec![file("CustomNode", "weights_name", "a.onnx")],
+            Ok(&info),
+        );
+        assert_eq!(report.check.status, ModelCheckStatus::NotPerformed);
+        assert!(report
+            .check
+            .reason
+            .unwrap()
+            .contains("loader class CustomNode not covered"));
+    }
+
+    #[test]
+    fn an_enum_input_such_as_sampler_name_is_ignored() {
+        let info =
+            json!({"KSampler": {"input": {"required": {"sampler_name": [["euler", "ddim"], {}]}}}});
+        let report = check_model_files(vec![file("KSampler", "sampler_name", "euler")], Ok(&info));
+        assert_eq!(report.check.status, ModelCheckStatus::NotApplicable);
+        assert!(report.check.files.is_empty());
     }
 }

@@ -579,13 +579,20 @@ pub async fn list_models_with_details(
     detailed: &[&str],
 ) -> Result<Vec<LlmModel>> {
     let mut models = provider.list_models().await?;
-    for model in &mut models {
-        if model.id.is_empty() || !detailed.contains(&model.id.as_str()) {
-            continue;
-        }
-        if let Ok(Ok(reported)) =
-            tokio::time::timeout(DETAIL_TIMEOUT, provider.model_details(&model.id)).await
-        {
+    let wanted: Vec<usize> = models
+        .iter()
+        .enumerate()
+        .filter(|(_, model)| !model.id.is_empty() && detailed.contains(&model.id.as_str()))
+        .map(|(index, _)| index)
+        .collect();
+    let fetched = futures_util::future::join_all(wanted.iter().map(|&index| {
+        let id = models[index].id.clone();
+        async move { tokio::time::timeout(DETAIL_TIMEOUT, provider.model_details(&id)).await }
+    }))
+    .await;
+    for (index, reported) in wanted.into_iter().zip(fetched) {
+        if let Ok(Ok(reported)) = reported {
+            let model = &mut models[index];
             model.supports_tools = reported.tools.or(model.supports_tools);
             model.supports_vision = reported.vision.or(model.supports_vision);
         }

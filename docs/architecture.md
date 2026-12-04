@@ -103,7 +103,8 @@ callers must provide the intended port.
 - `GET /api/v1/health` returns HTTP 200 while the server is running, with `self`
   set to `ok`, `image_backend` set to `ok` or `unavailable`, and `llm` set to
   `not_configured`, `ok` or `unavailable`. The response includes `llm_reason`
-  plus per-role `llm_text` and `llm_vision` details. It checks the image backend
+  plus per-role `llm_text` and `llm_vision` details; a role's `status` may be
+  `unknown` when the model is served but its capability is not reported. It checks the image backend
   through `Harness::health` on each request with a two-second deadline. LLM
   capability data uses a 30-second cache; health starts a background refresh
   when needed and never waits for the LLM. A settings test is an explicit

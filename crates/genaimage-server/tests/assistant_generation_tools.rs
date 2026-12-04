@@ -2927,3 +2927,34 @@ async fn the_runs_api_refuses_a_missing_checkpoint_and_an_unknown_workflow_with_
         .contains("Installed workflow IDs: gen-flow"));
     nothing_was_submitted(&api);
 }
+
+#[tokio::test]
+async fn a_checkpoint_deleted_between_the_card_and_the_decision_is_a_conflict_with_a_replacement() {
+    let (api, llm) = start().await;
+    let client = client(&api);
+    let paused = pause_tool(&llm, &client, "submit_run", run_arguments(&api)).await;
+    *api.fake.object_info_override.lock().unwrap() = Some(json!({
+        "KSampler": {},
+        "SaveImage": {},
+        "CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["other.safetensors"], {}]}}}
+    }));
+    let error = client
+        .decide_assistant_confirmation(
+            &paused.conversation,
+            &paused.confirmation_id,
+            &confirm(&paused),
+        )
+        .await
+        .err()
+        .expect("the decision is refused");
+    let problem = problem(error);
+    assert_eq!(problem.status, 409, "{problem:?}");
+    assert!(
+        problem
+            .detail
+            .contains("Installed choices: other.safetensors."),
+        "{}",
+        problem.detail
+    );
+    nothing_was_submitted(&api);
+}
